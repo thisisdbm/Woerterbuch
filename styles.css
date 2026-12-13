@@ -155,3 +155,37 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 1
 .tbl td.h { font-size: 12.5px; font-weight: 700; color: var(--ink3); padding-top: 6px; }
 .adj td { padding: 4px 5px; font-size: 14px; }
 .adj td.p { padding-left: 8px; }
+
+/* ---- top bar (title) + bottom dock (search within thumb reach) ---- */
+header#top { padding: calc(env(safe-area-inset-top) + 4px) 8px 4px; }
+.apptitle { flex: 1; text-align: center; font-weight: 700; font-size: 17px; letter-spacing: .01em; }
+#dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  -webkit-backdrop-filter: saturate(180%) blur(18px); backdrop-filter: saturate(180%) blur(18px);
+  border-top: 0.5px solid var(--line); will-change: transform; }
+#dock .dirs { margin: 0 0 8px; }
+#dock .search { height: 48px; }
+body.kb #dock { padding-bottom: 8px; }
+main { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+body.entry main { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
+#toast { bottom: calc(130px + env(safe-area-inset-bottom)); }
+
+/* ---- word of the day ---- */
+.wotd { position: relative; }
+.wotd-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.wotd-label { font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
+.wotd-top .lvl { font-size: 11.5px; font-weight: 700; color: var(--ink2); background: var(--chip); padding: 2px 7px; border-radius: 7px; }
+.wotd-top .nav { margin-left: auto; display: flex; gap: 2px; }
+.wotd-top .nav button { width: 34px; height: 30px; border-radius: 9px; color: var(--ink2); font-size: 20px; line-height: 1; }
+.wotd-top .nav button:active { background: var(--chip); }
+.wotd-word { display: flex; align-items: center; gap: 6px; }
+.wotd-word h2 { font-family: var(--serif); font-size: 27px; line-height: 1.15; margin: 0; font-weight: 600; flex: 1; word-break: break-word; }
+.wotd-word h2 .art { font-family: var(--font); font-size: 19px; }
+.wotd .meta { color: var(--ink3); font-size: 13.5px; margin-top: 2px; }
+.wotd .mean { margin-top: 8px; font-size: 16.5px; font-weight: 600; }
+.wotd .note { margin-top: 8px; font-size: 14px; color: var(--ink2); }
+.wotd .actions2 { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.wotd .actions2 button, .wotd .actions2 .chip { font-size: 14px; font-weight: 600; }
+.wotd .open { color: var(--accent); font-weight: 600; font-size: 14.5px; }
+.wotd.en .wotd-label { color: var(--die); }

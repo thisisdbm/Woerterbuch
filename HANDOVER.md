@@ -34,7 +34,8 @@ iPhone (PWA)
 
 | File | Purpose |
 |---|---|
-| `index.html`, `app.js`, `styles.css` | The app (vanilla JS, no build step). Hash routes `#de/<key>` and `#en/<key>`. |
+| `index.html`, `app.js`, `styles.css` | The app (vanilla JS, no build step). Hash routes `#de/<key>` and `#en/<key>`. The search bar is a fixed bottom dock that follows the iOS keyboard (visualViewport). |
+| `wotd.js` | Curated word-of-the-day lists (`window.WOTD.de`: B2–C2 German, `window.WOTD.en`: advanced English). Rendered on the home screen by `wotdHtml()` in app.js; the daily pick is a fixed stride through the list, so nothing repeats until the list is exhausted. To add words, append entries in the same format. |
 | `sw.js` | Service worker: caches the app shell (stale-while-revalidate); data comes from page-managed caches `wb-data-<version>`. |
 | `manifest.webmanifest`, `icon-*.png`, `apple-touch-icon.png` | Home-screen install. Icons sit at the root on purpose (the phone upload flow couldn't make folders). |
 | `fetch_sources.sh` | Downloads sources. Each one is optional; failures are logged and skipped. |

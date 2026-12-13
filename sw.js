@@ -1,6 +1,6 @@
 /* Wörterbuch service worker: app shell offline; dictionary data is cached by the page (wb-data-*). */
-const SHELL = 'wb-shell-v1';
-const FILES = ['./', 'index.html', 'app.js', 'styles.css', 'manifest.webmanifest',
+const SHELL = 'wb-shell-v2';
+const FILES = ['./', 'index.html', 'wotd.js', 'app.js', 'styles.css', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => {

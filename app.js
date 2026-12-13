@@ -226,6 +226,10 @@ view.addEventListener('click', e => {
   if (tok) { e.preventDefault(); go('de', fold(tok.dataset.w)); return; }
   const sp = e.target.closest('[data-speak]');
   if (sp) { e.preventDefault(); speak(sp.dataset.speak, sp.dataset.lang || 'de-DE'); return; }
+  const wn = e.target.closest('[data-wnav]');
+  if (wn) { wdOff[wn.dataset.wnav] += +wn.dataset.d; const w = $('#wotd'); if (w) w.innerHTML = wotdHtml(); return; }
+  const op = e.target.closest('[data-open]');
+  if (op) { e.preventDefault(); openWord(op.dataset.k); return; }
 });
 function go(ns, key) { location.hash = `${ns}/${encodeURIComponent(key)}`; }
 
@@ -245,10 +249,11 @@ function showHome() {
     html += `<div class="card"><div class="row"><div><b>Update verfügbar</b><div class="tiny">Neue Wörterbuchdaten vom ${esc(net.built)}</div></div><button class="btn secondary" id="dl">Laden</button></div>
       <div id="dlp" hidden><div class="progress"><div></div></div><div class="tiny" id="dlt"></div></div></div>`;
   }
+  if (window.WOTD) html += `<div id="wotd">${wotdHtml()}</div>`;
   const s = saved(), h = history_();
   if (s.length) html += `<div class="sec-title">Gespeichert</div><div class="card results">${s.slice(0, 30).map(resItem).join('')}</div>`;
   if (h.length) html += `<div class="sec-title">Zuletzt</div><div class="card results">${h.slice(0, 15).map(resItem).join('')}</div>`;
-  if (!s.length && !h.length) html += `<div class="empty">Type a German or English word.<br><span class="tiny">Tip: inflected forms like „ging“ or „Häuser“ work too. Umlauts are optional: „uber“ finds „über“.</span></div>`;
+  if (!s.length && !h.length && !window.WOTD) html += `<div class="empty">Type a German or English word.<br><span class="tiny">Tip: inflected forms like „ging“ or „Häuser“ work too. Umlauts are optional: „uber“ finds „über“.</span></div>`;
   view.innerHTML = html;
   const b = $('#dl');
   if (b) b.onclick = async () => {
@@ -343,6 +348,85 @@ async function doSearch(q) {
     view.innerHTML = `<div class="empty">Konnte nicht laden (${esc(err.message)}).<br><span class="tiny">You seem to be offline and the dictionary isn't downloaded yet.</span></div>`;
   }
 }
+
+/* ------------------------------------------------------------ word of the day */
+const wdOff = { de: 0, en: 0 };
+function dayNumber() { const d = new Date(); return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5); }
+// a fixed stride walks through the whole list before repeating; "‹" shows yesterday's word
+function wotdPick(list, off, stride, salt) { const n = list.length; return list[((((dayNumber() + off) * stride + salt) % n) + n) % n]; }
+function dayLabel(off, lang) {
+  if (off === 0) return lang === 'de' ? 'Heute' : 'Today';
+  if (off === -1) return lang === 'de' ? 'Gestern' : 'Yesterday';
+  const d = new Date(); d.setDate(d.getDate() + off);
+  return d.toLocaleDateString(lang === 'de' ? 'de-DE' : 'en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+}
+const sayDe = t => t.replace(/\betw\./g, 'etwas').replace(/\bjdm\./g, 'jemandem').replace(/\bjdn\./g, 'jemanden').replace(/\bjds\./g, 'jemandes');
+const sayEn = t => t.replace(/\bsb’s\b/g, 'somebody’s').replace(/\bsb\b/g, 'somebody').replace(/\bsth\b/g, 'something');
+function navBtns(ns) {
+  return `<span class="nav"><button data-wnav="${ns}" data-d="-1" aria-label="Previous">‹</button><button data-wnav="${ns}" data-d="1" aria-label="Next">›</button></span>`;
+}
+function wotdHtml() {
+  const W = window.WOTD; let out = '';
+  if (W.de?.length) {
+    const e = wotdPick(W.de, wdOff.de, 7, 3);
+    const art = e.g && ART[e.g] ? ART[e.g] : '';
+    const head = art && e.h.startsWith(art + ' ') ? e.h.slice(art.length + 1) : e.h;
+    out += `<div class="card wotd">
+      <div class="wotd-top"><span class="wotd-label">Wort des Tages</span><span class="lvl">${esc(e.lvl)}</span><span class="tiny">${esc(dayLabel(wdOff.de, 'de'))}</span>${navBtns('de')}</div>
+      <div class="wotd-word"><h2>${art ? `<span class="art ${e.g}">${art}</span> ` : ''}${esc(head)}</h2>
+        <button class="icon-btn" data-speak="${esc(sayDe((art ? art + ' ' : '') + head))}" aria-label="Aussprechen">${SPK}</button></div>
+      <div class="meta">${esc(e.f)}</div>
+      <div class="mean">${esc(e.en)}</div>
+      <div class="ex"><div class="de">${tokens(e.x)} <button class="icon-btn small" style="display:inline-grid;vertical-align:middle;color:var(--ink3)" data-speak="${esc(e.x)}">${SPK}</button></div><div class="en">${esc(e.xe)}</div></div>
+      ${e.n ? `<div class="note">${esc(e.n)}</div>` : ''}
+      <div class="actions2"><button class="open" data-open="de" data-k="${esc(e.k)}">Im Wörterbuch öffnen →</button></div>
+    </div>`;
+  }
+  if (W.en?.length) {
+    const e = wotdPick(W.en, wdOff.en, 11, 5);
+    out += `<div class="card wotd en">
+      <div class="wotd-top"><span class="wotd-label">Word of the day</span><span class="tiny">${esc(dayLabel(wdOff.en, 'en'))}</span>${navBtns('en')}</div>
+      <div class="wotd-word"><h2>${esc(e.w)}</h2>
+        <button class="icon-btn" data-speak="${esc(sayEn(e.w))}" data-lang="en-GB" aria-label="Pronounce">${SPK}</button></div>
+      <div class="meta">${e.ipa ? esc(e.ipa) + ' · ' : ''}${esc(e.pos)}</div>
+      <div class="mean">${esc(e.d)}</div>
+      <div class="ex"><div class="de">${esc(e.x)} <button class="icon-btn small" style="display:inline-grid;vertical-align:middle;color:var(--ink3)" data-speak="${esc(e.x)}" data-lang="en-GB">${SPK}</button></div></div>
+      ${e.n ? `<div class="note">${esc(e.n)}</div>` : ''}
+      <div class="actions2"><span class="tiny" style="align-self:center">Deutsch:</span>${e.de.split(/,\s*|;\s*/).map(w => `<button class="chip" data-open="de" data-k="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+    </div>`;
+  }
+  return out;
+}
+
+// open a German word or phrase: exact entry → inflected form → its longest content word → plain search
+const STOP = /^(der|die|das|den|dem|des|ein|eine|einen|einem|einer|auf|unter|mit|zur|zum|im|in|von|und|über|ist|sich|aus|an)$/i;
+async function openWord(k) {
+  const clean = String(k).replace(/\([^)]*\)/g, ' ').replace(/(^|\s)(sich|etw\.|jdm\.|jdn\.|jds\.)(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim();
+  const words = clean.split(/[\s–—]+/).filter(w => w.length > 2 && !STOP.test(w)).sort((a, b) => b.length - a.length);
+  for (const c of [clean, ...words]) {
+    const key = fold(c);
+    try {
+      const sh = await shard('de', key);
+      if (sh.e[key]) { go('de', key); return; }
+      const lem = sh.f?.[key];
+      if (lem && lem.length) { go('de', fold(lem[0])); return; }
+    } catch {}
+  }
+  qInput.value = clean; $('#clear').hidden = false; doSearch(clean);
+}
+
+// keep the bottom search bar above the iOS keyboard
+(function dockFollowsKeyboard() {
+  const vv = window.visualViewport, dock = $('#dock');
+  if (!vv || !dock) return;
+  const place = () => {
+    const off = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+    dock.style.transform = off > 1 ? `translateY(${-off}px)` : '';
+    document.body.classList.toggle('kb', off > 1);
+  };
+  vv.addEventListener('resize', place);
+  vv.addEventListener('scroll', place);
+})();
 
 /* ------------------------------------------------------------ inflection tables */
 const PERSONS = [['first-person', 'singular', 'ich'], ['second-person', 'singular', 'du'], ['third-person', 'singular', 'er/sie/es'],
