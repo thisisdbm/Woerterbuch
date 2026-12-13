@@ -352,7 +352,10 @@ const PERSON_T = new Set(['first-person', 'second-person', 'third-person']);
 const NUMBER_T = new Set(['singular', 'plural']);
 const CASE_T = new Set(CASES.map(c => c[0]));
 const GENDER_T = { masculine: 'm', feminine: 'f', neuter: 'n' };
-const DROP_T = new Set(['indicative', 'positive', 'error-unknown-tag', 'form-of', 'canonical', 'main-clause', 'table-tags', 'error-unrecognized-form']);
+const DROP_T = new Set(['indicative', 'positive', 'error-unknown-tag', 'form-of', 'canonical', 'main-clause', 'table-tags', 'error-unrecognized-form',
+  'without-article', 'with-article', 'with-definite-article', 'with-indefinite-article', 'multiword-construction', 'includes-article']);
+// variants that would clutter the tables (regional/rare/old forms are skipped)
+const QUAL_T = new Set(['regional', 'rare', 'uncommon', 'archaic', 'dated', 'obsolete', 'nonstandard', 'poetic', 'proscribed', 'dialectal', 'colloquial', 'informal']);
 const LABEL = {
   present: ['Präsens', 'present'], preterite: ['Präteritum', 'simple past'], past: ['Präteritum', 'simple past'],
   'subjunctive-i': ['Konjunktiv I', 'reported speech'], 'subjunctive-ii': ['Konjunktiv II', 'would / unreal'],
@@ -361,11 +364,16 @@ const LABEL = {
   'subordinate-clause': ['Nebensatz', 'subordinate clause'], dependent: ['Nebensatz', 'subordinate clause'],
   perfect: ['Perfekt', 'present perfect'], pluperfect: ['Plusquamperfekt', 'past perfect'], future: ['Futur', 'future'],
   'future-i': ['Futur I', 'future'], 'future-ii': ['Futur II', 'future perfect'], definite: ['bestimmt', 'definite'], indefinite: ['unbestimmt', 'indefinite'],
+  subjunctive: ['Konjunktiv', 'subjunctive'],
 };
 function groupLabel(tags) {
   let t = tags.filter(x => !DROP_T.has(x));
-  if (t.includes('subjunctive-i') || t.includes('subjunctive-ii')) t = t.filter(x => x !== 'present' && x !== 'preterite' && x !== 'past');
-  const order = ['subjunctive-i', 'subjunctive-ii', 'present', 'preterite', 'past', 'imperative', 'comparative', 'superlative', 'strong', 'weak', 'mixed', 'definite', 'indefinite', 'subordinate-clause', 'dependent'];
+  if (t.includes('subjunctive-i') || t.includes('subjunctive-ii')) t = t.filter(x => x !== 'present' && x !== 'preterite' && x !== 'past' && x !== 'subjunctive');
+  if (t.includes('future-i') || t.includes('future-ii')) t = t.filter(x => x !== 'future');
+  if (t.includes('future') && !t.includes('future-ii') && !t.includes('perfect')) t = t.map(x => x === 'future' ? 'future-i' : x);
+  if (t.includes('future-i') && t.includes('subjunctive-ii')) return { de: 'würde-Form', en: 'would + verb (everyday Konjunktiv II)' };
+  // tense first, then mood: "Perfekt · Konjunktiv", "Futur II · Konjunktiv I"
+  const order = ['present', 'preterite', 'past', 'perfect', 'pluperfect', 'future-i', 'future-ii', 'subjunctive', 'subjunctive-i', 'subjunctive-ii', 'imperative', 'comparative', 'superlative', 'strong', 'weak', 'mixed', 'definite', 'indefinite', 'subordinate-clause', 'dependent'];
   t.sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
   const de = [], en = [];
   for (const x of t) { const l = LABEL[x]; de.push(l ? l[0] : x); if (l) en.push(l[1]); }
@@ -379,6 +387,7 @@ function analyseForms(w) {
   const misc = [];
   const info = { aux: [], pp: '', inf: '', pres3: '', pret: '', plural: '', gen: '', comp: '', sup: '', zu: '' };
   for (const { form, tags } of forms) {
+    if (tags.some(x => QUAL_T.has(x))) continue;
     const T = new Set(tags);
     if (T.has('auxiliary')) { if (!info.aux.includes(form)) info.aux.push(form); continue; }
     if (T.has('participle') && T.has('past') && !info.pp) info.pp = form;
@@ -476,8 +485,16 @@ function verbTables(w, word) {
     addT({ title: 'Futur I', sub: 'future', vals: v4, rows: personRows(v4) });
     addT({ title: 'würde-Form', sub: 'would + verb (everyday Konjunktiv II)', vals: v5, rows: personRows(v5) });
   }
-  const want = ['Präsens', 'Präteritum', 'Perfekt', 'Plusquamperfekt', 'Futur I', 'Futur II', 'Konjunktiv I', 'Konjunktiv II', 'würde-Form', 'Imperativ'];
-  const rank = t => { const i = want.indexOf(t.title); return i < 0 ? 50 + (t.title.includes('Nebensatz') ? 10 : 0) : i; };
+  const rank = t => {
+    const L = t.title;
+    const tense = [['Plusquamperfekt', 3], ['Perfekt', 2], ['Präteritum', 1], ['Präsens', 0], ['Futur II', 5], ['Futur I', 4], ['würde-Form', 38], ['Imperativ', 39]];
+    let r = 30;
+    for (const [k, v] of tense) if (L.startsWith(k)) { r = v; break; }
+    if (L === 'Konjunktiv I') r = 10; else if (L === 'Konjunktiv II') r = 20;
+    else if (/Konjunktiv II/.test(L)) r += 20; else if (/Konjunktiv/.test(L)) r += 10;
+    if (L.includes('Nebensatz')) r += 50;
+    return r;
+  };
   T.sort((a, b) => rank(a) - rank(b));
   // overview: Präsens | Präteritum | Perfekt side by side
   const ovCols = ['Präsens', 'Präteritum', 'Perfekt'].map(n => T.find(t => t.title === n)).filter(t => t && t.vals);
