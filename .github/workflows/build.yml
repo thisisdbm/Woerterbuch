@@ -1,0 +1,73 @@
+name: Build dictionary and publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 2 * *"   # refresh the dictionary data monthly
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Month
+        id: month
+        run: echo "m=$(date +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse this month's data if already built
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data-out
+          key: data-${{ steps.month.outputs.m }}-${{ hashFiles('build_data.py', 'fetch_sources.sh') }}
+
+      - name: Download sources
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash fetch_sources.sh
+
+      - name: Build offline data
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          python3 build_data.py --out data-out \
+            --kaikki src/kaikki-de.jsonl --ding src/de-en.txt --tatoeba src/tatoeba
+
+      - name: Save data for later runs this month (only if Wiktionary was included)
+        if: steps.cache.outputs.cache-hit != 'true' && hashFiles('src/kaikki-de.jsonl') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: data-out
+          key: data-${{ steps.month.outputs.m }}-${{ hashFiles('build_data.py', 'fetch_sources.sh') }}
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp index.html app.js styles.css sw.js manifest.webmanifest *.png _site/
+          cp -r data-out _site/data
+          du -sh _site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

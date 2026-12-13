@@ -1,0 +1,748 @@
+/* Wörterbuch — offline German ⇄ English dictionary (PWA) */
+'use strict';
+
+const DATA = 'data/';
+const $ = (s, el = document) => el.querySelector(s);
+const view = $('#view');
+const qInput = $('#q');
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem('wb.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('wb.' + k, JSON.stringify(v)); } catch {} },
+};
+
+/* ------------------------------------------------------------ keys (must match build_data.py) */
+function fold(s) {
+  s = String(s).trim().toLowerCase().replace(/ß|ẞ/g, 'ss');
+  s = s.normalize('NFKD').replace(/\p{M}/gu, '').replace(/’/g, "'").replace(/\s+/g, ' ');
+  return s;
+}
+function enKey(s) { return fold(s).replace(/^(to|a|an|the)\s+/i, ''); }
+function pad(k) { return Array.from((k + '___').slice(0, 3)).map(c => (c >= 'a' && c <= 'z') ? c : '_').join(''); }
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* ------------------------------------------------------------ data layer */
+let META = null;            // meta in use
+let shardSets = null;       // {de:Set, en:Set}
+const mem = new Map();      // path -> Promise<json>
+const cacheName = v => 'wb-data-' + v;
+
+async function loadMeta() {
+  const installed = LS.get('installedMeta', null);
+  let net = null;
+  try {
+    const r = await fetch(DATA + 'meta.json', { cache: 'no-store' });
+    if (r.ok) net = await r.json();
+  } catch {}
+  META = installed || net;
+  if (!META) throw new Error('offline-no-data');
+  window.NET_META = net;
+  shardSets = { de: new Set(META.shards.de), en: new Set(META.shards.en) };
+}
+
+function shardOf(ns, key) {
+  const p = pad(key);
+  if (shardSets[ns].has(p)) return p;
+  if (shardSets[ns].has(p.slice(0, 2))) return p.slice(0, 2);
+  return null;
+}
+
+async function getJSON(path) {
+  if (mem.has(path)) return mem.get(path);
+  const pr = (async () => {
+    const url = new URL(DATA + path, location.href).href;
+    let cache = null;
+    try { cache = await caches.open(cacheName(META.version)); } catch {}
+    if (cache) {
+      const hit = await cache.match(url);
+      if (hit) return hit.json();
+    }
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    if (cache) { try { await cache.put(url, r.clone()); } catch {} }
+    return r.json();
+  })();
+  mem.set(path, pr);
+  pr.catch(() => mem.delete(path));
+  if (mem.size > 60) { const first = mem.keys().next().value; if (first !== path) mem.delete(first); }
+  return pr;
+}
+
+async function shard(ns, key) {
+  const name = shardOf(ns, key);
+  if (!name) return { e: {}, f: {} };
+  return getJSON(`${ns}/${name}.json`);
+}
+async function dingLine(id) {
+  const c = META.dingChunk || 1500;
+  const arr = await getJSON(`dl/${Math.floor(id / c)}.json`);
+  return arr[id % c];
+}
+async function dingLines(ids) { return Promise.all(ids.map(dingLine)); }
+
+/* ------------------------------------------------------------ offline download */
+async function downloadAll(onProgress, meta = window.NET_META || META) {
+  const cache = await caches.open(cacheName(meta.version));
+  const files = meta.files;
+  const total = files.reduce((a, f) => a + f[1], 0);
+  let done = 0, i = 0, failed = 0;
+  async function worker() {
+    while (i < files.length) {
+      const [path, size] = files[i++];
+      const url = new URL(DATA + path, location.href).href;
+      let ok = !!(await cache.match(url));
+      for (let attempt = 0; !ok && attempt < 3; attempt++) {
+        try {
+          const r = await fetch(url, { cache: 'no-store' });
+          if (r.ok) { await cache.put(url, r); ok = true; }
+        } catch { await new Promise(res => setTimeout(res, 800)); }
+      }
+      if (!ok) failed++;
+      done += size;
+      onProgress(done / total, done, total);
+    }
+  }
+  await Promise.all(Array.from({ length: 6 }, worker));
+  if (failed) throw new Error(failed + ' Dateien fehlgeschlagen');
+  await cache.put(new URL(DATA + 'meta.json', location.href).href, new Response(JSON.stringify(meta), { headers: { 'Content-Type': 'application/json' } }));
+  LS.set('installedMeta', meta);
+  for (const k of await caches.keys()) if (k.startsWith('wb-data-') && k !== cacheName(meta.version)) await caches.delete(k);
+  try { await navigator.storage?.persist?.(); } catch {}
+  META = meta; shardSets = { de: new Set(meta.shards.de), en: new Set(meta.shards.en) }; mem.clear();
+}
+const isInstalled = () => !!LS.get('installedMeta', null);
+const mb = b => (b / 1e6).toFixed(b > 1e7 ? 0 : 1) + ' MB';
+
+/* ------------------------------------------------------------ speech */
+let voices = [];
+function loadVoices() { voices = speechSynthesis?.getVoices?.() || []; }
+if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+function speak(text, lang = 'de-DE') {
+  if (!('speechSynthesis' in window)) return toast('Sprachausgabe nicht verfügbar');
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = lang;
+  const pref = voices.filter(v => v.lang && v.lang.replace('_', '-').startsWith(lang.slice(0, 2)));
+  const best = pref.find(v => /premium|enhanced|erweitert/i.test(v.name)) || pref.find(v => v.lang.replace('_', '-') === lang) || pref[0];
+  if (best) u.voice = best;
+  u.rate = LS.get('rate', 0.92);
+  speechSynthesis.speak(u);
+}
+const SPK = '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 010 7M18 6a8.5 8.5 0 010 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+const STAR = '<svg viewBox="0 0 24 24" width="21" height="21"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.9 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
+const STAR_ON = STAR.replace('fill="none"', 'fill="currentColor"');
+
+/* ------------------------------------------------------------ helpers */
+function toast(msg, ms = 2200) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), ms);
+}
+const ART = { m: 'der', f: 'die', n: 'das', pl: 'die' };
+function dingText(s) {
+  return esc(s)
+    .replace(/\{([^}]*)\}/g, '<span class="gram">$1</span>')
+    .replace(/\[([^\]]*)\]/g, '<span class="reg">$1</span>')
+    .replace(/&lt;[^&]*?&gt;/g, '');
+}
+function cleanDing(s) {
+  return String(s).replace(/\{[^}]*\}|\[[^\]]*\]|<[^>]*>|\/[A-Z][^/]*\//g, '').replace(/\([^)]*\)/g, '').replace(/[⇆⇔↔→←†©®™●◊]/g, '').replace(/\s+/g, ' ').replace(/\s+([;,.!?])/g, '$1').trim().replace(/^[,;:]+|[,;:]+$/g, '');
+}
+function splitVariants(s) {
+  const out = []; let depth = 0, cur = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if ('{[(<'.includes(ch)) depth++;
+    else if ('}])>'.includes(ch)) depth = Math.max(0, depth - 1);
+    if (depth === 0 && s.startsWith('; ', i)) { out.push(cur.trim()); cur = ''; i++; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+const DE_OBJ = /^((sich|etw\.|jdn\.|jdm\.|jds\.|jdm\.\/jdn\.|jdn\.\/etw\.|jdm\.\/etw\.|etw\.\/jdn\.)\s+)+/;
+function dingGender(variant) {
+  const m = variant.match(/\{(m|f|n|pl)\}/); return m ? m[1] : '';
+}
+// German text with every word tappable
+function tokens(text) {
+  return esc(text).replace(/[A-Za-zÄÖÜäöüßẞ]+(?:-[A-Za-zÄÖÜäöüß]+)*/g, w => `<span class="tok" data-w="${w}">${w}</span>`);
+}
+function link(ns, key) { return `#${ns}/${encodeURIComponent(key)}`; }
+
+/* ------------------------------------------------------------ state + routing */
+let dir = LS.get('dir', 'auto');
+const history_ = () => LS.get('history', []);
+const saved = () => LS.get('saved', []);
+function addHistory(item) {
+  const h = history_().filter(x => !(x.ns === item.ns && x.key === item.key));
+  h.unshift(item); LS.set('history', h.slice(0, 50));
+}
+function isSaved(ns, key) { return saved().some(x => x.ns === ns && x.key === key); }
+function toggleSaved(item) {
+  let s = saved();
+  if (s.some(x => x.ns === item.ns && x.key === item.key)) s = s.filter(x => !(x.ns === item.ns && x.key === item.key));
+  else s.unshift(item);
+  LS.set('saved', s); return isSaved(item.ns, item.key);
+}
+
+function route() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  const m = h.match(/^(de|en)\/(.+)$/);
+  document.body.classList.toggle('entry', !!m);
+  $('#back').hidden = !m;
+  if (m) { showEntry(m[1], m[2]); return; }
+  const q = qInput.value.trim();
+  if (q) doSearch(q); else showHome();
+}
+window.addEventListener('hashchange', route);
+
+$('#back').onclick = () => { if (history.length > 1) history.back(); else location.hash = ''; };
+$('#clear').onclick = () => { qInput.value = ''; $('#clear').hidden = true; if (location.hash) location.hash = ''; else showHome(); qInput.focus(); };
+document.querySelectorAll('.dirs button').forEach(b => {
+  b.classList.toggle('on', b.dataset.dir === dir);
+  b.onclick = () => {
+    dir = b.dataset.dir; LS.set('dir', dir);
+    document.querySelectorAll('.dirs button').forEach(x => x.classList.toggle('on', x === b));
+    if (qInput.value.trim()) doSearch(qInput.value.trim());
+  };
+});
+let tmr;
+qInput.addEventListener('input', () => {
+  $('#clear').hidden = !qInput.value;
+  clearTimeout(tmr);
+  tmr = setTimeout(() => {
+    const q = qInput.value.trim();
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    document.body.classList.remove('entry'); $('#back').hidden = true;
+    if (q) doSearch(q); else showHome();
+  }, 120);
+});
+qInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter') { const first = view.querySelector('.res'); if (first) first.click(); qInput.blur(); }
+});
+qInput.addEventListener('focus', () => { if (location.hash) { qInput.select(); } });
+
+view.addEventListener('click', e => {
+  const tok = e.target.closest('.tok');
+  if (tok) { e.preventDefault(); go('de', fold(tok.dataset.w)); return; }
+  const sp = e.target.closest('[data-speak]');
+  if (sp) { e.preventDefault(); speak(sp.dataset.speak, sp.dataset.lang || 'de-DE'); return; }
+});
+function go(ns, key) { location.hash = `${ns}/${encodeURIComponent(key)}`; }
+
+/* ------------------------------------------------------------ home */
+function showHome() {
+  window.scrollTo(0, 0);
+  const inst = isInstalled();
+  const net = window.NET_META;
+  const upd = inst && net && net.version !== META.version;
+  let html = '';
+  if (!inst) {
+    html += `<div class="card hero"><h2>Offline bereit machen</h2>
+      <p class="muted small" style="margin:0 0 12px">Download the whole dictionary once (about ${mb(META.bytes)}, best on Wi-Fi). After that every lookup works without internet. Until then, words load online as you look them up.</p>
+      <button class="btn" id="dl">Herunterladen</button>
+      <div id="dlp" hidden><div class="progress"><div></div></div><div class="tiny" id="dlt"></div></div></div>`;
+  } else if (upd) {
+    html += `<div class="card"><div class="row"><div><b>Update verfügbar</b><div class="tiny">Neue Wörterbuchdaten vom ${esc(net.built)}</div></div><button class="btn secondary" id="dl">Laden</button></div>
+      <div id="dlp" hidden><div class="progress"><div></div></div><div class="tiny" id="dlt"></div></div></div>`;
+  }
+  const s = saved(), h = history_();
+  if (s.length) html += `<div class="sec-title">Gespeichert</div><div class="card results">${s.slice(0, 30).map(resItem).join('')}</div>`;
+  if (h.length) html += `<div class="sec-title">Zuletzt</div><div class="card results">${h.slice(0, 15).map(resItem).join('')}</div>`;
+  if (!s.length && !h.length) html += `<div class="empty">Type a German or English word.<br><span class="tiny">Tip: inflected forms like „ging“ or „Häuser“ work too. Umlauts are optional: „uber“ finds „über“.</span></div>`;
+  view.innerHTML = html;
+  const b = $('#dl');
+  if (b) b.onclick = async () => {
+    b.disabled = true; $('#dlp').hidden = false;
+    const bar = $('#dlp .progress > div'), t = $('#dlt');
+    try {
+      await downloadAll((p, d, tot) => { bar.style.width = (p * 100).toFixed(1) + '%'; t.textContent = `${mb(d)} von ${mb(tot)}`; });
+      toast('Fertig — das Wörterbuch funktioniert jetzt offline.', 3500); showHome();
+    } catch (err) { b.disabled = false; t.textContent = 'Unterbrochen: ' + err.message + '. Tippe erneut, es geht dort weiter.'; }
+  };
+}
+function resItem(x) {
+  const art = x.gen && ART[x.gen] ? `<span class="art ${x.gen}">${ART[x.gen]}</span>` : '';
+  const pre = x.ns === 'en' ? '<span class="tiny">EN </span>' : '';
+  return `<a class="res" href="${link(x.ns, x.key)}"><div class="w">${pre}${art}${esc(x.h)}${x.via ? ` <span class="arrow">→ ${esc(x.via)}</span>` : ''}</div>${x.g ? `<div class="g">${esc(x.g)}</div>` : ''}</a>`;
+}
+
+/* ------------------------------------------------------------ search */
+let searchSeq = 0;
+function genderOfEntry(e) {
+  for (const c of e.c || []) {
+    for (const w of c.w || []) if (w.gen) return w.gen.length === 1 ? w.gen : '';
+  }
+  return '';
+}
+function headsOf(e) { return (e.c || []).map(c => c.h); }
+
+async function searchDe(q) {
+  const k = fold(q); const out = [];
+  if (!k) return out;
+  const s = await shard('de', k);
+  const seen = new Set();
+  const push = (key, e, via) => {
+    if (!e || seen.has(key + (via || ''))) return; seen.add(key + (via || ''));
+    out.push({ ns: 'de', key, h: headsOf(e).slice(0, 3).join(' · ') || key, g: e.g, gen: genderOfEntry(e), via, r: e.r || 0 });
+  };
+  if (s.e[k]) push(k, s.e[k]);
+  // inflected form -> lemma
+  const lemmas = s.f?.[k] || [];
+  for (const l of lemmas) {
+    const lk = fold(l); const ls = await shard('de', lk);
+    if (ls.e[lk]) out.push({ ns: 'de', key: lk, h: q, via: l, g: ls.e[lk].g, gen: '', r: 1e9 });
+  }
+  if (k.length >= 2) {
+    const pref = [];
+    for (const key in s.e) if (key !== k && key.startsWith(k)) pref.push(key);
+    pref.sort((a, b) => (s.e[b].r || 0) - (s.e[a].r || 0) || a.length - b.length || a.localeCompare(b));
+    for (const key of pref.slice(0, k.length < 3 ? 6 : 14)) push(key, s.e[key]);
+  }
+  return out;
+}
+async function searchEn(q) {
+  const k = enKey(q); const out = [];
+  if (!k) return out;
+  const s = await shard('en', k);
+  if (s.e[k]) out.push({ ns: 'en', key: k, h: s.e[k].h || k, g: s.e[k].g });
+  if (k.length >= 2) {
+    const pref = [];
+    for (const key in s.e) if (key !== k && key.startsWith(k)) pref.push(key);
+    pref.sort((a, b) => (s.e[b].r || 0) - (s.e[a].r || 0) || a.length - b.length);
+    for (const key of pref.slice(0, k.length < 3 ? 5 : 10)) out.push({ ns: 'en', key, h: s.e[key].h || key, g: s.e[key].g });
+  }
+  return out;
+}
+function umlautVariants(q) {
+  const v = q.replace(/ae/g, 'ä').replace(/oe/g, 'ö').replace(/ue/g, 'ü');
+  return v !== q ? [v] : [];
+}
+async function doSearch(q) {
+  const my = ++searchSeq;
+  window.scrollTo(0, 0);
+  if (!view.querySelector('.results')) view.innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  try {
+    let de = [], en = [];
+    const tasks = [];
+    if (dir !== 'en') tasks.push(searchDe(q).then(r => (de = r)));
+    if (dir !== 'de') tasks.push(searchEn(q).then(r => (en = r)));
+    await Promise.all(tasks);
+    if (dir !== 'en' && !de.length) for (const v of umlautVariants(q.toLowerCase())) de = await searchDe(v);
+    if (my !== searchSeq) return;
+    // put exact English match first if the German side has no exact match
+    const exactDe = de.length && (de[0].key === fold(q) || de[0].via);
+    const exactEn = en.length && en[0].key === enKey(q);
+    let html = '';
+    const deHtml = de.length ? `<div class="sec-title">Deutsch → English</div><div class="card results">${de.map(resItem).join('')}</div>` : '';
+    const enHtml = en.length ? `<div class="sec-title">English → Deutsch</div><div class="card results">${en.map(resItem).join('')}</div>` : '';
+    html = (!exactDe && exactEn) ? enHtml + deHtml : deHtml + enHtml;
+    if (!html) html = `<div class="empty">Nichts gefunden für „${esc(q)}“.<br><span class="tiny">${isInstalled() ? '' : 'Offline? Download the dictionary on the home screen first.'}</span></div>`;
+    view.innerHTML = html;
+  } catch (err) {
+    if (my !== searchSeq) return;
+    view.innerHTML = `<div class="empty">Konnte nicht laden (${esc(err.message)}).<br><span class="tiny">You seem to be offline and the dictionary isn't downloaded yet.</span></div>`;
+  }
+}
+
+/* ------------------------------------------------------------ inflection tables */
+const PERSONS = [['first-person', 'singular', 'ich'], ['second-person', 'singular', 'du'], ['third-person', 'singular', 'er/sie/es'],
+  ['first-person', 'plural', 'wir'], ['second-person', 'plural', 'ihr'], ['third-person', 'plural', 'sie/Sie']];
+const CASES = [['nominative', 'Nom.'], ['genitive', 'Gen.'], ['dative', 'Dat.'], ['accusative', 'Akk.']];
+const PERSON_T = new Set(['first-person', 'second-person', 'third-person']);
+const NUMBER_T = new Set(['singular', 'plural']);
+const CASE_T = new Set(CASES.map(c => c[0]));
+const GENDER_T = { masculine: 'm', feminine: 'f', neuter: 'n' };
+const DROP_T = new Set(['indicative', 'positive', 'error-unknown-tag', 'form-of', 'canonical', 'main-clause', 'table-tags', 'error-unrecognized-form']);
+const LABEL = {
+  present: ['Präsens', 'present'], preterite: ['Präteritum', 'simple past'], past: ['Präteritum', 'simple past'],
+  'subjunctive-i': ['Konjunktiv I', 'reported speech'], 'subjunctive-ii': ['Konjunktiv II', 'would / unreal'],
+  imperative: ['Imperativ', 'commands'], comparative: ['Komparativ', 'comparative'], superlative: ['Superlativ', 'superlative'],
+  strong: ['stark', 'no article'], weak: ['schwach', 'after der/die/das'], mixed: ['gemischt', 'after ein/kein/mein'],
+  'subordinate-clause': ['Nebensatz', 'subordinate clause'], dependent: ['Nebensatz', 'subordinate clause'],
+  perfect: ['Perfekt', 'present perfect'], pluperfect: ['Plusquamperfekt', 'past perfect'], future: ['Futur', 'future'],
+  'future-i': ['Futur I', 'future'], 'future-ii': ['Futur II', 'future perfect'], definite: ['bestimmt', 'definite'], indefinite: ['unbestimmt', 'indefinite'],
+};
+function groupLabel(tags) {
+  let t = tags.filter(x => !DROP_T.has(x));
+  if (t.includes('subjunctive-i') || t.includes('subjunctive-ii')) t = t.filter(x => x !== 'present' && x !== 'preterite' && x !== 'past');
+  const order = ['subjunctive-i', 'subjunctive-ii', 'present', 'preterite', 'past', 'imperative', 'comparative', 'superlative', 'strong', 'weak', 'mixed', 'definite', 'indefinite', 'subordinate-clause', 'dependent'];
+  t.sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+  const de = [], en = [];
+  for (const x of t) { const l = LABEL[x]; de.push(l ? l[0] : x); if (l) en.push(l[1]); }
+  return { de: de.join(' · ') || '—', en: en.join(', ') };
+}
+
+function analyseForms(w) {
+  const ts = META.tagsets || [];
+  const forms = (w.f || []).map(([form, ti]) => ({ form, tags: (ts[ti] || '').split(' ').filter(Boolean) }));
+  const groups = new Map(); // label -> {tags, cells: Map(row|col -> [forms])}
+  const misc = [];
+  const info = { aux: [], pp: '', inf: '', pres3: '', pret: '', plural: '', gen: '', comp: '', sup: '', zu: '' };
+  for (const { form, tags } of forms) {
+    const T = new Set(tags);
+    if (T.has('auxiliary')) { if (!info.aux.includes(form)) info.aux.push(form); continue; }
+    if (T.has('participle') && T.has('past') && !info.pp) info.pp = form;
+    if (T.has('infinitive') && !T.has('zu-infinitive') && !info.inf) info.inf = form;
+    if (T.has('zu-infinitive') && !info.zu) info.zu = form;
+    if (T.has('comparative') && !T.has('strong') && !T.has('weak') && !T.has('mixed') && !info.comp) info.comp = form;
+    if (T.has('superlative') && !T.has('strong') && !T.has('weak') && !T.has('mixed') && !info.sup) info.sup = form;
+    if (T.has('article') || /^(der|die|das|des|dem|den|ein|eine|eines|einem|einen|einer|kein|keine)$/i.test(form) && tags.some(x => x === 'definite' || x === 'indefinite')) continue;
+    const person = tags.find(x => PERSON_T.has(x));
+    const number = tags.find(x => NUMBER_T.has(x));
+    const cas = tags.find(x => CASE_T.has(x));
+    let row = null, col = '', rest;
+    if (person && number) { row = person + ' ' + number; rest = tags.filter(x => !PERSON_T.has(x) && !NUMBER_T.has(x)); }
+    else if (T.has('imperative') && number) { row = number === 'singular' ? 'second-person singular' : 'second-person plural'; rest = tags.filter(x => !NUMBER_T.has(x)); }
+    else if (cas) {
+      row = cas;
+      const g = tags.find(x => GENDER_T[x]);
+      col = g ? GENDER_T[g] : (T.has('plural') ? 'pl' : (T.has('singular') ? 'sg' : 'sg'));
+      rest = tags.filter(x => !CASE_T.has(x) && !GENDER_T[x] && !NUMBER_T.has(x));
+    } else {
+      misc.push({ form, tags });
+      if (T.has('present') && T.has('third-person') && T.has('singular')) info.pres3 = info.pres3 || form;
+      if ((T.has('past') || T.has('preterite')) && !T.has('participle')) info.pret = info.pret || form;
+      if (T.has('plural') && !cas) info.plural = info.plural || form;
+      if (T.has('genitive')) info.gen = info.gen || form;
+      continue;
+    }
+    const lab = groupLabel(rest);
+    const gk = lab.de;
+    if (!groups.has(gk)) groups.set(gk, { lab, rest, cells: new Map(), kind: cas ? 'case' : 'person' });
+    const cells = groups.get(gk).cells;
+    const ck = row + '|' + col;
+    if (!cells.has(ck)) cells.set(ck, []);
+    if (!cells.get(ck).includes(form)) cells.get(ck).push(form);
+  }
+  // drop groups whose every cell is contained in a bigger group (e.g. head-word summaries)
+  const arr = [...groups.values()];
+  for (const g of arr) {
+    g.drop = arr.some(o => o !== g && o.cells.size > g.cells.size && [...g.cells].every(([k, v]) => o.cells.has(k) && v.every(f => o.cells.get(k).includes(f))));
+  }
+  for (const g of arr) {
+    if (g.kind === 'person') {
+      const c = g.cells;
+      if (g.lab.de.startsWith('Präsens') && !info.pres3) info.pres3 = (c.get('third-person singular|') || [])[0] || '';
+      if (g.lab.de.startsWith('Präteritum') && !info.pret) info.pret = (c.get('third-person singular|') || [])[0] || '';
+    } else {
+      if (!info.plural) info.plural = (g.cells.get('nominative|pl') || [])[0] || '';
+      if (!info.gen) info.gen = (g.cells.get('genitive|sg') || [])[0] || '';
+    }
+  }
+  return { groups: arr.filter(g => !g.drop), misc, info };
+}
+
+const AUXP = {
+  haben: { pres: ['habe', 'hast', 'hat', 'haben', 'habt', 'haben'], pret: ['hatte', 'hattest', 'hatte', 'hatten', 'hattet', 'hatten'] },
+  sein: { pres: ['bin', 'bist', 'ist', 'sind', 'seid', 'sind'], pret: ['war', 'warst', 'war', 'waren', 'wart', 'waren'] },
+};
+const WERDEN = ['werde', 'wirst', 'wird', 'werden', 'werdet', 'werden'];
+const WUERDE = ['würde', 'würdest', 'würde', 'würden', 'würdet', 'würden'];
+
+function tableHtml(t) {
+  return `<div class="tbl wide"><div class="th">${esc(t.title)}${t.sub ? `<small>${esc(t.sub)}</small>` : ''}</div><table>${t.rows.filter(r => r[1]).map(r =>
+    `<tr><td class="p">${r[0]}</td><td class="v">${r[1]}</td></tr>`).join('')}</table></div>`;
+}
+const personRows = vals => PERSONS.map((p, i) => [p[2], vals[i]]);
+
+function verbTables(w, word) {
+  const { groups, info } = analyseForms(w);
+  const pg = groups.filter(g => g.kind === 'person');
+  if (!pg.length && !info.pp) return '';
+  const auxes = info.aux.filter(a => AUXP[a]);
+  const inf = info.inf || word;
+  const T = []; // {title, sub, rows, vals}
+  for (const g of pg) {
+    if (g.lab.de.startsWith('Imperativ')) {
+      const sg = (g.cells.get('second-person singular|') || []).map(esc).join(', ');
+      const pl = (g.cells.get('second-person plural|') || []).map(esc).join(', ');
+      T.push({ title: g.lab.de, sub: g.lab.en, rows: [['du', sg && sg + '!'], ['ihr', pl && pl + '!'], ['Sie', inf && esc(formalImperative(inf)) + '!']] });
+    } else {
+      const vals = PERSONS.map(p => (g.cells.get(`${p[0]} ${p[1]}|`) || []).map(esc).join(', '));
+      T.push({ title: g.lab.de, sub: g.lab.en, vals, rows: personRows(vals) });
+    }
+  }
+  const addT = t => { if (!T.some(x => x.title === t.title || (t.title === 'Futur I' && x.title === 'Futur'))) T.push(t); };
+  if (info.pp && auxes.length) {
+    const pp = esc(info.pp);
+    const comb = key => PERSONS.map((_, i) => auxes.map(a => AUXP[a][key][i]).join('/') + ' ' + pp);
+    const v1 = comb('pres'), v2 = comb('pret'), v3 = WERDEN.map(x => `${x} ${pp} ${auxes.join('/')}`);
+    addT({ title: 'Perfekt', sub: 'present perfect · spoken past', vals: v1, rows: personRows(v1) });
+    addT({ title: 'Plusquamperfekt', sub: 'past perfect', vals: v2, rows: personRows(v2) });
+    addT({ title: 'Futur II', sub: 'future perfect', vals: v3, rows: personRows(v3) });
+  }
+  if (inf) {
+    const v4 = WERDEN.map(x => `${x} ${esc(inf)}`), v5 = WUERDE.map(x => `${x} ${esc(inf)}`);
+    addT({ title: 'Futur I', sub: 'future', vals: v4, rows: personRows(v4) });
+    addT({ title: 'würde-Form', sub: 'would + verb (everyday Konjunktiv II)', vals: v5, rows: personRows(v5) });
+  }
+  const want = ['Präsens', 'Präteritum', 'Perfekt', 'Plusquamperfekt', 'Futur I', 'Futur II', 'Konjunktiv I', 'Konjunktiv II', 'würde-Form', 'Imperativ'];
+  const rank = t => { const i = want.indexOf(t.title); return i < 0 ? 50 + (t.title.includes('Nebensatz') ? 10 : 0) : i; };
+  T.sort((a, b) => rank(a) - rank(b));
+  // overview: Präsens | Präteritum | Perfekt side by side
+  const ovCols = ['Präsens', 'Präteritum', 'Perfekt'].map(n => T.find(t => t.title === n)).filter(t => t && t.vals);
+  const panes = [];
+  if (ovCols.length >= 2) {
+    panes.push({ title: 'Überblick', html: `<div class="tbl wide ov"><table>
+      <tr><td class="p"></td>${ovCols.map(t => `<td class="h">${t.title}</td>`).join('')}</tr>
+      ${PERSONS.map((p, i) => `<tr><td class="p">${p[2]}</td>${ovCols.map(t => `<td class="v">${t.vals[i] || '—'}</td>`).join('')}</tr>`).join('')}
+    </table></div>` });
+  }
+  for (const t of T) panes.push({ title: t.title, html: tableHtml(t) });
+  const stems = [inf, info.pres3 && 'er ' + info.pres3, info.pret && 'er ' + info.pret,
+    info.pp && (auxes.length ? 'er ' + auxes.map(a => AUXP[a].pres[2]).join('/') + ' ' : '') + info.pp].filter(Boolean);
+  return `<div class="stems">${stems.map(esc).join('<span class="sep">·</span>')}</div>
+    <div class="tabs">${panes.map((p, i) => `<button data-tab="${i}" class="${i ? '' : 'on'}">${esc(p.title)}</button>`).join('')}</div>
+    <div>${panes.map((p, i) => `<div data-pane="${i}" ${i ? 'hidden' : ''}>${p.html}</div>`).join('')}</div>
+    ${info.pp && auxes.length ? `<div class="gen-note">Perfekt, Plusquamperfekt and Futur use the auxiliary „${esc(auxes.join('/'))}“ + participle; Futur I and würde-Form use the infinitive.</div>` : ''}`;
+}
+function formalImperative(inf) { return inf.split(' ')[0] + ' Sie' + (inf.includes(' ') ? ' ' + inf.split(' ').slice(1).join(' ') : ''); }
+
+function nounTable(w, gen) {
+  const { groups, info } = analyseForms(w);
+  const cg = groups.filter(g => g.kind === 'case');
+  if (!cg.length) return '';
+  const DEF = { m: ['der', 'des', 'dem', 'den'], f: ['die', 'der', 'der', 'die'], n: ['das', 'des', 'dem', 'das'], pl: ['die', 'der', 'den', 'die'] };
+  const size = g => g.cells.size;
+  const g0 = cg.find(g => g.lab.de === '—' && size(g) >= 4) || [...cg].sort((a, b) => size(b) - size(a))[0];
+  const sg = CASES.map(c => (g0.cells.get(c[0] + '|sg') || []));
+  const pl = CASES.map(c => (g0.cells.get(c[0] + '|pl') || []));
+  const hasPl = pl.some(x => x.length);
+  const g = gen && gen.length === 1 ? gen : '';
+  const cell = (forms, art) => forms.length ? (art ? `<span class="muted">${art}</span> ` : '') + forms.map(esc).join(', ') : '—';
+  return `<div class="tbl wide"><table>
+    <tr><td class="p"></td><td class="h">Singular</td>${hasPl ? '<td class="h">Plural</td>' : ''}</tr>
+    ${CASES.map((c, i) => `<tr><td class="p">${c[1]}</td><td class="v">${cell(sg[i], g && DEF[g][i])}</td>${hasPl ? `<td class="v">${cell(pl[i], DEF.pl[i])}</td>` : ''}</tr>`).join('')}
+  </table></div>`;
+}
+
+function adjTables(w) {
+  const { groups, info } = analyseForms(w);
+  const cg = groups.filter(g => g.kind === 'case');
+  const stems = [info.comp, info.sup].filter(Boolean);
+  if (!cg.length && !stems.length) return '';
+  const order = g => (g.lab.de.includes('Komparativ') ? 10 : g.lab.de.includes('Superlativ') ? 20 : 0) + (g.lab.de.includes('stark') ? 0 : g.lab.de.includes('schwach') ? 1 : 2);
+  cg.sort((a, b) => order(a) - order(b));
+  const COLS = [['m', 'mask.'], ['f', 'fem.'], ['n', 'neutr.'], ['pl', 'Plural']];
+  const tabs = cg.map((g, i) => `<button data-tab="${i}" class="${i ? '' : 'on'}">${esc(g.lab.de)}</button>`).join('');
+  const panes = cg.map((g, i) => `<div class="tbl wide adj" data-pane="${i}" ${i ? 'hidden' : ''}><div class="th">${esc(g.lab.de)}<small>${esc(g.lab.en)}</small></div><table>
+    <tr><td class="p"></td>${COLS.map(c => `<td class="h">${c[1]}</td>`).join('')}</tr>
+    ${CASES.map(c => `<tr><td class="p">${c[1]}</td>${COLS.map(col => `<td class="v">${(g.cells.get(c[0] + '|' + col[0]) || []).map(esc).join(', ') || '—'}</td>`).join('')}</tr>`).join('')}
+  </table></div>`).join('');
+  return `${(info.comp || info.sup) ? `<div class="stems">${[w._word, info.comp, info.sup].filter(Boolean).map(esc).join('<span class="sep">·</span>')}</div>` : ''}
+    ${cg.length > 1 ? `<div class="tabs">${tabs}</div>` : ''}<div class="tgrid">${panes}</div>`;
+}
+
+/* ------------------------------------------------------------ entry view */
+async function showEntry(ns, key) {
+  window.scrollTo(0, 0);
+  view.innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  try {
+    if (ns === 'en') await showEn(key); else await showDe(key);
+  } catch (err) {
+    view.innerHTML = `<div class="empty">Konnte nicht laden (${esc(err.message)}).<br><span class="tiny">Offline and not downloaded yet?</span></div>`;
+  }
+}
+
+async function showDe(key) {
+  const s = await shard('de', key);
+  let e = s.e[key];
+  if (!e) {
+    const lem = s.f?.[key];
+    if (lem && lem.length) { location.replace(link('de', fold(lem[0]))); return; }
+    view.innerHTML = `<div class="empty">Kein Eintrag für „${esc(key)}“.</div>`; return;
+  }
+  const lemmaOf = s.f?.[key] || [];
+  const cards = e.c || [];
+  // load all Ding lines
+  const lineMap = new Map();
+  const ids = [...new Set(cards.flatMap(c => c.d || []))];
+  (await dingLines(ids)).forEach((l, i) => lineMap.set(ids[i], l));
+
+  let html = '';
+  if (lemmaOf.length) html += `<div class="card small">Also an inflected form of ${lemmaOf.map(l => `<a href="${link('de', fold(l))}"><b>${esc(l)}</b></a>`).join(', ')}.</div>`;
+  // sort cards: those with Wiktionary data first, then by Ding line count
+  const sorted = [...cards].sort((a, b) => (b.w ? 1 : 0) - (a.w ? 1 : 0) || (b.d?.length || 0) - (a.d?.length || 0));
+  const phrases = [], sents = [], formsD = [];
+  for (const c of sorted) {
+    for (const id of c.d || []) {
+      const L = lineMap.get(id) || [];
+      for (let i = 1; i < L.length; i++) {
+        const [d, en, t] = L[i];
+        const bucket = t === 's' ? sents : t === 'f' ? formsD : phrases;
+        if (!bucket.some(x => x[0] === d)) bucket.push([d, en]);
+      }
+    }
+  }
+  let firstHead = null;
+  for (const c of sorted) {
+    const ws = c.w || [];
+    let gen = '';
+    for (const w of ws) if (w.gen) { gen = w.gen; break; }
+    const mainLines = (c.d || []).map(id => lineMap.get(id)).filter(Boolean);
+    if (!gen) for (const L of mainLines) {
+      for (const v of splitVariants(L[0][0])) if (cleanDing(v).replace(DE_OBJ, '') === c.h || cleanDing(v) === c.h) { gen = dingGender(v); if (gen) break; }
+      if (gen) break;
+    }
+    const g1 = gen.length === 1 || gen === 'pl' ? gen : '';
+    const ipa = ws.find(w => w.ipa)?.ipa;
+    const item = { ns: 'de', key, h: c.h, g: e.g, gen: g1 };
+    if (!firstHead) { firstHead = item; addHistory(item); }
+    const enMain = [];
+    for (const L of mainLines.slice(0, 2)) for (const v of splitVariants(L[0][1])) { const cv = cleanDing(v); if (cv && !enMain.includes(cv) && enMain.length < 6) enMain.push(cv); }
+    if (!enMain.length) for (const w of ws) for (const sn of w.s.slice(0, 2)) { const g = sn.g.split(' — ').pop(); if (enMain.length < 4) enMain.push(g.length > 50 ? g.slice(0, 50) + '…' : g); }
+
+    html += `<div class="card">
+      <div class="head"><h1>${g1 ? `<span class="art ${g1}">${ART[g1]}</span>` : ''}${esc(c.h)}</h1>
+        <div class="actions"><button class="icon-btn" data-speak="${esc((g1 ? ART[g1] + ' ' : '') + c.h)}" aria-label="Aussprechen">${SPK}</button>
+        <button class="icon-btn star ${isSaved('de', key) ? 'starred' : ''}" data-save='${esc(JSON.stringify(item))}' aria-label="Speichern">${isSaved('de', key) ? STAR_ON : STAR}</button></div></div>
+      ${ipa ? `<div class="ipa">${esc(ipa)}</div>` : ''}
+      ${[...new Set(ws.map(w => w.p))].map(p => `<span class="pos">${esc(p)}</span>`).join('')}
+      ${enMain.length ? `<div class="en-main">${enMain.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
+    </div>`;
+
+    // Wiktionary meanings + tables
+    for (const w of ws) {
+      w._word = c.h;
+      html += `<div class="card"><div class="sec-title">${esc(w.p)} · Bedeutungen</div>
+        ${w.head ? `<div class="tiny" style="margin:-4px 0 8px">${esc(w.head)}</div>` : ''}
+        <ol class="senses">${w.s.map(sn => `<li>${sn.t ? `<span class="tags">(${esc(sn.t.join(', '))})</span>` : ''}${esc(sn.g)}
+          ${(sn.x || []).map(x => `<div class="ex"><div class="de">${tokens(x[0])} <button class="icon-btn small" style="display:inline-grid;vertical-align:middle;color:var(--ink3)" data-speak="${esc(x[0])}">${SPK}</button></div>${x[1] ? `<div class="en">${esc(x[1])}</div>` : ''}</div>`).join('')}
+          ${sn.syn ? `<div class="tiny">≈ ${sn.syn.map(y => `<a href="${link('de', fold(y))}">${esc(y)}</a>`).join(', ')}</div>` : ''}</li>`).join('')}</ol></div>`;
+      if (w.f && w.f.length) {
+        let t = '';
+        if (w.p === 'verb') t = verbTables(w, c.h);
+        else if (w.p === 'noun' || w.p === 'name') t = nounTable(w, w.gen || g1);
+        else if (w.p === 'adj' || w.p === 'adv' || w.p === 'num' || w.p === 'det' || w.p === 'pron' || w.p === 'article') t = w.p === 'adj' ? adjTables(w) : nounTable(w, '');
+        if (t) html += `<div class="card"><div class="sec-title">${w.p === 'verb' ? 'Konjugation · conjugation' : 'Deklination · declension'}</div>${t}</div>`;
+      }
+      const rel = [['Synonyme', w.syn], ['Gegenteil', w.ant], ['Verwandt', w.rel], ['Ableitungen & Komposita', w.der]].filter(x => x[1]?.length);
+      if (rel.length) html += `<div class="card">${rel.map(([t, l]) => `<div class="sec-title">${t}</div><div class="chips">${l.map(y => `<a class="chip" href="${link('de', fold(y))}">${esc(y)}</a>`).join('')}</div>`).join('')}</div>`;
+      if (w.ety) html += `<div class="card"><details><summary>Herkunft · etymology</summary><p class="small muted">${esc(w.ety)}</p></details></div>`;
+    }
+    // Ding translations for this headword (all meanings)
+    if (mainLines.length) {
+      html += `<div class="card"><div class="sec-title">Übersetzungen</div><ul class="pairs" data-list>${mainLines.map((L, i) =>
+        `<li ${i >= 6 ? 'hidden' : ''}><div class="de">${dingText(L[0][0])}</div><div class="en">${dingText(L[0][1])}</div></li>`).join('')}</ul>
+        ${mainLines.length > 6 ? `<button class="more" data-more>Alle ${mainLines.length} zeigen</button>` : ''}</div>`;
+    }
+  }
+  if (formsD.length && !sorted.some(c => (c.w || []).some(w => w.f?.length))) {
+    html += `<div class="card"><div class="sec-title">Formen & Zusammensetzungen</div><ul class="pairs">${formsD.slice(0, 12).map(([d, en]) => `<li><span class="de">${dingText(d)}</span> <span class="en">— ${dingText(en)}</span></li>`).join('')}</ul></div>`;
+  }
+  const realSents = [...sents.map(x => [x[0], x[1], 'd']), ...(e.x || []).map(x => [x[0], x[1], 't'])];
+  if (realSents.length) {
+    html += `<div class="card"><div class="sec-title">Beispielsätze · real sentences</div><ul class="pairs" data-list>${realSents.map(([d, en], i) =>
+      `<li ${i >= 8 ? 'hidden' : ''}><button class="icon-btn small sp" data-speak="${esc(cleanDing(d) || d)}">${SPK}</button><div class="de">${tokens(d.replace(/\[[^\]]*\]|\{[^}]*\}/g, '').trim())}</div><div class="en">${dingText(en)}</div></li>`).join('')}</ul>
+      ${realSents.length > 8 ? `<button class="more" data-more>Alle ${realSents.length} zeigen</button>` : ''}
+      <div class="tiny" style="margin-top:6px">Tap any German word to look it up.</div></div>`;
+  }
+  if (phrases.length) {
+    html += `<div class="card"><div class="sec-title">Wendungen · phrases & idioms</div><ul class="pairs" data-list>${phrases.map(([d, en], i) =>
+      `<li ${i >= 10 ? 'hidden' : ''}><div class="de">${dingText(d)}</div><div class="en">${dingText(en)}</div></li>`).join('')}</ul>
+      ${phrases.length > 10 ? `<button class="more" data-more>Alle ${phrases.length} zeigen</button>` : ''}</div>`;
+  }
+  const h0 = sorted[0]?.h || key;
+  html += `<div class="card"><div class="sec-title">Online nachschlagen</div><div class="links">
+    <a href="https://www.dwds.de/wb/${encodeURIComponent(h0)}" target="_blank" rel="noopener">DWDS</a>
+    <a href="https://www.duden.de/suchen/dudenonline/${encodeURIComponent(h0)}" target="_blank" rel="noopener">Duden</a>
+    <a href="https://en.wiktionary.org/wiki/${encodeURIComponent(h0)}#German" target="_blank" rel="noopener">Wiktionary</a>
+    <a href="https://www.linguee.de/deutsch-englisch/search?query=${encodeURIComponent(h0)}" target="_blank" rel="noopener">Linguee</a></div></div>`;
+  view.innerHTML = html;
+  wireEntry();
+}
+
+async function showEn(key) {
+  const s = await shard('en', key);
+  const e = s.e[key];
+  if (!e) { view.innerHTML = `<div class="empty">Kein Eintrag für „${esc(key)}“.</div>`; return; }
+  const item = { ns: 'en', key, h: e.h || key, g: e.g };
+  addHistory(item);
+  let html = `<div class="card"><div class="head"><h1>${esc(e.h || key)}</h1>
+    <div class="actions"><button class="icon-btn" data-speak="${esc(e.h || key)}" data-lang="en-GB">${SPK}</button>
+    <button class="icon-btn star ${isSaved('en', key) ? 'starred' : ''}" data-save='${esc(JSON.stringify(item))}'>${isSaved('en', key) ? STAR_ON : STAR}</button></div></div>
+    ${e.g ? `<div class="en-main">${e.g.split(', ').map(x => `<a href="${link('de', fold(x))}"><span>${esc(x)}</span></a>`).join('')}</div>` : ''}</div>`;
+  if (e.t?.length) {
+    // group by POS + sense
+    const groups = new Map();
+    for (const [w, pos, sense, gen] of e.t) {
+      const k = (pos || '') + '|' + (sense || '');
+      if (!groups.has(k)) groups.set(k, { pos, sense, words: [] });
+      groups.get(k).words.push([w, gen]);
+    }
+    html += `<div class="card"><div class="sec-title">Bedeutungen → Deutsch</div><ul class="pairs">${[...groups.values()].map(g =>
+      `<li>${g.pos ? `<span class="pos" style="margin:0 6px 4px 0">${esc(g.pos)}</span>` : ''}${g.sense ? `<span class="muted small">${esc(g.sense)}</span>` : ''}
+       <div class="chips" style="margin-top:4px">${g.words.map(([w, gen]) => `<a class="chip" href="${link('de', fold(w.replace(DE_OBJ, '')))}">${gen && ART[gen] ? `<span class="art ${gen}">${ART[gen]}</span>` : ''}${esc(w)}</a>`).join('')}</div></li>`).join('')}</ul></div>`;
+  }
+  if (e.d?.length) {
+    const refs = e.d.map(x => (typeof x === 'number' ? [x, 0] : x));
+    const lines = await dingLines(refs.map(r => r[0]));
+    html += `<div class="card"><div class="sec-title">Wörterbuch</div><ul class="pairs">${refs.map(([lid, i], n) => {
+      const L = lines[n]; const p = L[i] || L[0];
+      const head = cleanDing(splitVariants(L[0][0])[0]).replace(DE_OBJ, '');
+      return `<li><a href="${link('de', fold(head))}" class="de" style="color:inherit">${dingText(p[0])}</a><div class="en">${dingText(p[1])}</div></li>`;
+    }).join('')}</ul></div>`;
+  }
+  if (e.rg?.length) {
+    html += `<div class="card"><div class="sec-title">Auch in deutschen Definitionen</div><div class="chips">${e.rg.map(([w, pos, gen]) =>
+      `<a class="chip" href="${link('de', fold(w))}">${gen && gen.length === 1 && ART[gen] ? `<span class="art ${gen}">${ART[gen]}</span>` : ''}${esc(w)} <span class="tiny">${esc(pos)}</span></a>`).join('')}</div></div>`;
+  }
+  view.innerHTML = html;
+  wireEntry();
+}
+
+function wireEntry() {
+  view.querySelectorAll('[data-save]').forEach(b => b.onclick = () => {
+    const item = JSON.parse(b.dataset.save);
+    const on = toggleSaved(item);
+    b.classList.toggle('starred', on); b.innerHTML = on ? STAR_ON : STAR;
+    toast(on ? 'Gespeichert' : 'Entfernt');
+  });
+  view.querySelectorAll('[data-more]').forEach(b => b.onclick = () => {
+    b.previousElementSibling.querySelectorAll('li[hidden]').forEach(li => (li.hidden = false)); b.remove();
+  });
+  view.querySelectorAll('.tabs').forEach(t => t.addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-tab]'); if (!b) return;
+    t.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    t.parentElement.querySelectorAll(':scope > div > [data-pane], :scope > .tgrid > [data-pane]').forEach(p => (p.hidden = p.dataset.pane !== b.dataset.tab));
+  }));
+}
+
+/* ------------------------------------------------------------ settings */
+$('#settingsBtn').onclick = async () => {
+  const sh = $('#sheet');
+  let est = '';
+  try { const e = await navigator.storage.estimate(); est = mb(e.usage || 0); } catch {}
+  const inst = LS.get('installedMeta', null);
+  sh.innerHTML = `<div class="panel"><div class="grab"></div>
+    <div class="sec-title" style="margin-top:0">Offline-Daten</div>
+    <div class="card">
+      <div class="row"><span>Status</span><span>${inst ? `<span class="ok">Offline bereit</span>` : 'Nur online'}</span></div>
+      <div class="row"><span>Datenstand</span><span class="muted">${esc((inst || META)?.built || '–')}</span></div>
+      <div class="row"><span>Speicher belegt</span><span class="muted">${est || '–'}</span></div>
+      <div class="row"><span>Einträge</span><span class="muted">${(META.stats?.de_keys || 0).toLocaleString('de-DE')} DE · ${(META.stats?.en_keys || 0).toLocaleString('de-DE')} EN</span></div>
+      <div class="row"><button class="btn secondary" id="redl">${inst ? 'Erneut herunterladen / aktualisieren' : 'Jetzt herunterladen'}</button></div>
+    </div>
+    <div class="sec-title">Aussprache</div>
+    <div class="card"><div class="row"><span>Tempo</span><input id="rate" type="range" min="0.6" max="1.2" step="0.05" value="${LS.get('rate', 0.92)}"></div>
+    <div class="tiny">Best voice: iPhone Settings → Accessibility → Spoken Content → Voices → German → download a „Premium“ voice (e.g. Anna).</div></div>
+    <div class="sec-title">Verlauf</div>
+    <div class="card"><div class="row"><span>Verlauf löschen</span><button class="btn secondary" id="clrh">Löschen</button></div></div>
+    <div class="sec-title">Quellen</div>
+    <div class="card small muted">Wiktionary (CC BY-SA) via kaikki.org · Ding/BEOLINGUS, TU Chemnitz (GPL) · Tatoeba (CC BY 2.0 FR). Data is rebuilt monthly.</div>
+    <button class="btn" style="width:100%;margin-top:8px" id="closeSheet">Fertig</button></div>`;
+  sh.hidden = false;
+  sh.onclick = ev => { if (ev.target === sh) sh.hidden = true; };
+  $('#closeSheet').onclick = () => (sh.hidden = true);
+  $('#rate').oninput = ev => LS.set('rate', +ev.target.value);
+  $('#clrh').onclick = () => { LS.set('history', []); toast('Verlauf gelöscht'); };
+  $('#redl').onclick = () => { sh.hidden = true; LS.set('installedMeta', null); location.hash = ''; qInput.value = ''; loadMeta().then(showHome); };
+};
+
+/* ------------------------------------------------------------ start */
+(async function start() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  try { await loadMeta(); }
+  catch { view.innerHTML = '<div class="empty">No connection and no offline data yet.<br>Open the app once with internet.</div>'; return; }
+  route();
+})();
