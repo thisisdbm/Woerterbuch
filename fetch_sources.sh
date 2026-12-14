@@ -31,4 +31,19 @@ if curl -fL --retry 5 --retry-delay 10 -C - -o raw.jsonl.gz https://kaikki.org/d
 else
   echo "Wiktionary download failed"
 fi
+
+echo "== OpenSubtitles 2018 DE-EN via OPUS (everyday example sentences; about 1 GB, unpacked to src/subs)"
+mkdir -p subs
+if curl -fL --retry 3 --retry-delay 10 --max-time 2400 -o subs.zip https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/moses/de-en.txt.zip; then
+  unzip -o -q subs.zip OpenSubtitles.de-en.de OpenSubtitles.de-en.en -d subs || unzip -o -q subs.zip -d subs || echo "unzip failed"
+  rm -f subs.zip
+  # if the archive used other paths, move the two text files into place
+  for l in de en; do
+    [ -s "subs/OpenSubtitles.de-en.$l" ] || { f=$(find subs -name "*.de-en.$l" | head -1); [ -n "$f" ] && mv "$f" "subs/OpenSubtitles.de-en.$l"; }
+  done
+  ls -la subs
+else
+  echo "OpenSubtitles download failed (examples will come from the other sources only)"
+  rm -f subs.zip
+fi
 df -h . | tail -1

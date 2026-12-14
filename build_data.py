@@ -276,6 +276,8 @@ def add_de_entry(obj, st, forms_index):
             continue
         seen.add(k)
         forms.append([form, st.tagset(" ".join(sorted(tags)))])
+        if fold(form) in ARTICLES or "article" in tags:
+            continue  # articles in declension tables are not forms of the noun (kept out of the search index)
         if form != word and "auxiliary" not in tags:
             fk = fold(form)
             if fk != fold(word):
@@ -305,6 +307,8 @@ def add_de_entry(obj, st, forms_index):
     card.setdefault("w", []).append(ent)
 
 
+ARTICLES = {"der", "die", "das", "des", "dem", "den", "ein", "eine", "einen", "einem", "einer", "eines",
+            "kein", "keine", "keinen", "keinem", "keiner", "keines"}
 SEP_PARTICLES = {"ab", "an", "auf", "aus", "bei", "ein", "fest", "fort", "her", "hin", "los", "mit",
                  "nach", "vor", "weg", "zu", "zurück", "zusammen", "dar", "durch", "über", "um", "unter",
                  "wieder", "heraus", "herein", "hinaus", "vorbei", "weiter", "kennen", "statt", "teil"}
@@ -449,6 +453,7 @@ def load_tatoeba(d, st, forms_index):
             if len(p) >= 3 and p[0] in need_en:
                 en[p[0]] = p[2]
     de_keys = st.ns["de"]
+    st.de_only = []          # German sentences without an English translation (last fallback)
     best = defaultdict(list)  # key -> heap of (-score, idx, de, en)
     counts = defaultdict(int)
     n = 0
@@ -459,6 +464,9 @@ def load_tatoeba(d, st, forms_index):
                 continue
             eid = links.get(p[0])
             if not eid or eid not in en:
+                t = p[2].strip()
+                if 12 <= len(t) <= 120 and len(st.de_only) < 1_500_000:
+                    st.de_only.append(t)
                 continue
             text = p[2].strip()
             toks = WORD.findall(text)
@@ -492,6 +500,165 @@ def load_tatoeba(d, st, forms_index):
         if k in de_keys:
             de_keys[k]["r"] = c
     print(f"  tatoeba: {n} DE-EN sentence pairs, {len(best)} words with sentences", flush=True)
+
+
+# ---------------------------------------------------------------- more example sentences
+# Every word should show practical sentences. After Tatoeba, fill up (in this order, best first):
+#   w  examples from other Wiktionary entries that contain the word (with translation)
+#   d  Ding example sentences from other dictionary lines that contain the word (with translation)
+#   s  movie/TV subtitles, OpenSubtitles 2018 via OPUS (everyday spoken German with English)
+#   g  German-only Tatoeba sentences (no translation available)
+# Stored in e["x"] as [de, en, src]; Tatoeba's own pairs stay [de, en].
+
+X_TARGET = 6          # sentences per word
+SUBS_FILL = 4         # subtitles only for words with fewer than this many sentences
+SUBS_SECONDS = 45 * 60
+SWEAR = re.compile(r"\b(fick\w*|gefickt\w*|fotze\w*|wichs\w*|hure\w*|huren\w*|nutte\w*|schlampe\w*|arschl\w*|schwuchtel\w*|neger\w*|"
+                   r"fuck\w*|shit\w*|bitch\w*|cunt\w*|whore\w*|slut\w*|faggot\w*|nigg\w*|pussy\w*|motherf\w*)\b", re.I)
+ANNOT_ONLY = re.compile(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>")
+
+
+class Matcher:
+    """Which dictionary keys does a sentence contain? Uses headwords and inflected forms."""
+
+    def __init__(self, de_keys, forms_index):
+        self.de_keys, self.fi, self.cache = de_keys, forms_index, {}
+
+    def keys(self, text):
+        out = set()
+        for t in WORD.findall(text):
+            r = self.cache.get(t)
+            if r is None:
+                k = fold(t)
+                c = set()
+                if k in self.de_keys:
+                    c.add(k)
+                for lw in self.fi.get(k, ()):
+                    lk = fold(lw)
+                    if lk in self.de_keys:
+                        c.add(lk)
+                r = frozenset(c) if len(c) <= 3 else frozenset()
+                if len(self.cache) < 3_000_000:
+                    self.cache[t] = r
+            out |= r
+        return out
+
+
+def add_x(e, de, en, src):
+    x = e.setdefault("x", [])
+    if len(x) >= X_TARGET or any(y[0] == de for y in x):
+        return False
+    x.append([de, en, src])
+    return True
+
+
+def good_sentence(t, lo=3, hi=18, maxlen=140):
+    if not t or len(t) > maxlen:
+        return False
+    n = len(WORD.findall(t))
+    return lo <= n <= hi
+
+
+def more_examples(st, forms_index, subs_dir):
+    de = st.ns["de"]
+    m = Matcher(de, forms_index)
+    had = sum(1 for e in de.values() if e.get("x"))
+    t0 = time.time()
+
+    # w: examples inside all Wiktionary entries
+    nw = 0
+    for owner, e in list(de.items()):
+        for c in e["c"].values():
+            for ent in c.get("w", []):
+                for sn in ent["s"]:
+                    for ex in sn.get("x", []):
+                        if len(ex) < 2 or not good_sentence(ex[0], 3, 22, 180):
+                            continue
+                        for k in m.keys(ex[0]):
+                            if k != owner and add_x(de[k], ex[0], ex[1], "w"):
+                                nw += 1
+
+    # d: Ding example sentences (sub-entries of type "s"), except on the word's own lines
+    own = defaultdict(set)
+    for k, e in de.items():
+        for c in e["c"].values():
+            for _, lid in c.get("_d", []):
+                own[k].add(lid)
+    nd = 0
+    for lid, pairs in enumerate(st.ding_lines):
+        for p in pairs[1:]:
+            if len(p) < 3 or p[2] != "s":
+                continue
+            d = re.sub(r"\s+", " ", ANNOT_ONLY.sub("", split_variants(p[0])[0])).strip()
+            en = re.sub(r"\s+", " ", ANNOT_ONLY.sub("", split_variants(p[1])[0])).strip()
+            if not en or not good_sentence(d, 3, 20, 160) or d[-1] not in ".!?…“\"»" or not d[0].isupper():
+                continue
+            for k in m.keys(d):
+                if lid not in own.get(k, ()) and add_x(de[k], d, en, "d"):
+                    nd += 1
+
+    # s: subtitles, only for words that still need sentences
+    ns_ = 0
+    dpath = os.path.join(subs_dir or "", "OpenSubtitles.de-en.de")
+    epath = os.path.join(subs_dir or "", "OpenSubtitles.de-en.en")
+    if subs_dir and os.path.exists(dpath) and os.path.exists(epath):
+        need = {k for k, e in de.items() if len(e.get("x", [])) < SUBS_FILL}
+        print(f"  subtitles: {len(need)} words need sentences", flush=True)
+        seen = set()
+        lines = 0
+        ts = time.time()
+        with open(dpath, encoding="utf-8", errors="replace") as fd, open(epath, encoding="utf-8", errors="replace") as fe:
+            for d, en in zip(fd, fe):
+                lines += 1
+                if lines % 2_000_000 == 0:
+                    print(f"    {lines/1e6:.0f}M lines, {ns_} added, {len(need)} words still open ({time.time()-ts:.0f}s)", flush=True)
+                    if time.time() - ts > SUBS_SECONDS or not need:
+                        break
+                d = d.strip(); en = en.strip()
+                if not (16 <= len(d) <= 110 and 10 <= len(en) <= 120):
+                    continue
+                if d[0] in "-–([♪#" or en[0] in "-–([♪#" or d[-1] not in ".!?" or en[-1] not in ".!?":
+                    continue
+                if not (d[0].isupper() or d[0] in "„\"»") or not (en[0].isupper() or en[0] in "\"“"):
+                    continue
+                if "..." in d or "…" in d or "  " in d or not (0.5 <= len(en) / len(d) <= 1.9):
+                    continue
+                ks = m.keys(d) & need
+                if not ks:
+                    continue
+                nwords = len(WORD.findall(d))
+                if not 4 <= nwords <= 15 or SWEAR.search(d) or SWEAR.search(en):
+                    continue
+                h = hash(d)
+                if h in seen:
+                    continue
+                seen.add(h)
+                for k in ks:
+                    if add_x(de[k], d, en, "s"):
+                        ns_ += 1
+                    if len(de[k].get("x", [])) >= SUBS_FILL:
+                        need.discard(k)
+        print(f"  subtitles: read {lines/1e6:.1f}M lines in {time.time()-ts:.0f}s", flush=True)
+    else:
+        print("  subtitles: not available, skipped", flush=True)
+
+    # g: German-only Tatoeba sentences for words that still have fewer than two
+    ng = 0
+    need2 = {k for k, e in de.items() if len(e.get("x", [])) < 2}
+    for t in getattr(st, "de_only", []):
+        if not need2:
+            break
+        if not good_sentence(t, 3, 16, 120):
+            continue
+        for k in m.keys(t) & need2:
+            if add_x(de[k], t, "", "g"):
+                ng += 1
+            if len(de[k]["x"]) >= 2:
+                need2.discard(k)
+    st.de_only = []
+    now = sum(1 for e in de.values() if e.get("x"))
+    print(f"  more examples: +{nw} Wiktionary, +{nd} Ding, +{ns_} subtitles, +{ng} German-only; "
+          f"words with sentences {had} -> {now} of {len(de)} ({time.time()-t0:.0f}s)", flush=True)
 
 
 def find(d, name):
@@ -654,6 +821,7 @@ def main():
     ap.add_argument("--kaikki")
     ap.add_argument("--ding")
     ap.add_argument("--tatoeba")
+    ap.add_argument("--subs", default="src/subs", help="folder with OpenSubtitles.de-en.de / .en (OPUS moses)")
     a = ap.parse_args()
     st = Store()
     forms_index = defaultdict(set)
@@ -667,6 +835,8 @@ def main():
     if a.tatoeba and os.path.isdir(a.tatoeba):
         print("Tatoeba…", flush=True)
         load_tatoeba(a.tatoeba, st, forms_index)
+    print("More example sentences…", flush=True)
+    more_examples(st, forms_index, a.subs)
     finalize(st, forms_index)
     write(st, a.out)
 
