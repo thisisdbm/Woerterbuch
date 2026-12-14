@@ -76,6 +76,14 @@ iPhone (PWA)
 
 Open the URL in Safari → Share → Add to Home Screen → open from the home screen on Wi-Fi → tap **Herunterladen**. Always use the home-screen icon (iOS keeps home-screen app storage).
 
+## App features (Dec 2026 redesign)
+
+- Tabs: **Heute** (greeting, streak, daily-goal ring, word of the day), **Lernen** (flashcards, article trainer, weekly chart, goal), **Wortschatz** (saved cards with level dots, history, share/export).
+- Flashcards: saved words are cards in `localStorage['wb.deck']`; Leitner boxes with intervals `INT = [0,1,2,4,8,16,32,64,120]` days; grades Nochmal / Schwer / Gewusst. Older starred words (`wb.saved`) migrate automatically.
+- Article trainer: `window.ARTIKEL` in wotd.js (192 everyday nouns: noun, gender, plural, meaning, note) plus the user's saved nouns.
+- Activity per day in `wb.act` (look / rev / quiz) drives streak, ring and chart. Everything stays on the device.
+- UI: bottom dock with search + tab bar (follows the iOS keyboard), view entrance animations, swipe from the left edge to go back, light/dark themes.
+
 ## Licences
 
 Wiktionary CC BY-SA 4.0 (kaikki.org/wiktextract) · Ding GPL-2.0+ (TU Chemnitz) · Tatoeba CC BY 2.0 FR. The credits are shown in the app's settings sheet.
