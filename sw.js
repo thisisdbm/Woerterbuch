@@ -1,10 +1,18 @@
 /* Wörterbuch service worker: app shell offline; dictionary data is cached by the page (wb-data-*). */
-const SHELL = 'wb-shell-v4';
+const SHELL = 'wb-shell-v5';
 const FILES = ['./', 'index.html', 'wotd.js', 'app.js', 'styles.css', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
+// body font (Crimson Text, SIL OFL) from jsDelivr — kept in its own cache so app updates don't re-download it
+const FONT_CACHE = 'wb-fonts-v1';
+const FONT_BASE = 'https://cdn.jsdelivr.net/npm/@fontsource/crimson-text@5/files/crimson-text-latin-';
+const FONTS = ['400-normal', '400-italic', '600-normal', '600-italic'].map(v => FONT_BASE + v + '.woff2');
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil((async () => {
+    await caches.open(SHELL).then(c => c.addAll(FILES));
+    try { const fc = await caches.open(FONT_CACHE); await Promise.all(FONTS.map(async u => { if (!(await fc.match(u))) await fc.add(u).catch(() => {}); })); } catch {}
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', e => {
@@ -18,6 +26,19 @@ self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+
+  // fonts: cache first, network once
+  if (url.hostname === 'cdn.jsdelivr.net' && url.pathname.includes('/@fontsource/')) {
+    e.respondWith((async () => {
+      const fc = await caches.open(FONT_CACHE);
+      const hit = await fc.match(req.url);
+      if (hit) return hit;
+      const r = await fetch(req);
+      if (r.ok) fc.put(req.url, r.clone());
+      return r;
+    })());
+    return;
+  }
   if (url.origin !== location.origin) return;
 
   // dictionary data: whatever the page cached (any wb-data-* cache), else network

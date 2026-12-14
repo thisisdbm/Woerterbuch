@@ -84,6 +84,7 @@ Open the URL in Safari → Share → Add to Home Screen → open from the home s
 - Theme: Settings → Darstellung (Automatisch / Hell / Dunkel), stored in `wb.theme`; applied before first paint by an inline script in index.html (`html[data-theme]`).
 - Activity per day in `wb.act` (look / rev / quiz) drives streak, ring and chart. Everything stays on the device.
 - UI: bottom dock with search + tab bar (follows the iOS keyboard), view entrance animations, swipe from the left edge to go back, light/dark themes.
+- Design v2 (modelled on an Oxford-based iOS dictionary the user likes): body text in **Crimson Text** (SIL OFL), loaded from jsDelivr `@fontsource/crimson-text@5` (latin subset, 400/600, normal/italic) and cached by sw.js in `wb-fonts-v1`; controls in SF. Italic serif headwords and page titles, grey pronunciation box, section cards with coloured header bands built by `sec(kind, title, body, button)` in app.js (kinds: mean, conj, tr, ex, ph, syn, ori, web; colours are CSS variables per kind, with dark variants). Floating frosted-glass header buttons (back / add-to-flashcards / settings) and a glass dock (tab pill + search pill; while searching the tabs turn into a cancel button). Word-of-the-day cards are full-colour gradients (hue changes daily).
 
 ## Licences
 

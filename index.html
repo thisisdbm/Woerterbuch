@@ -7,46 +7,53 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Wörterbuch">
-<meta name="theme-color" content="#f6f4ef" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0f1012" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fbfbfc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d0d0f" media="(prefers-color-scheme: dark)">
 <script>try { var t = JSON.parse(localStorage.getItem('wb.theme')); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <title>Wörterbuch</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="icon" href="icon-192.png">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header id="top">
-  <div class="bar">
-    <button id="back" class="icon-btn" aria-label="Zurück" hidden>
-      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    </button>
-    <div class="apptitle" id="apptitle">Wörterbuch</div>
-    <button id="settingsBtn" class="icon-btn" aria-label="Einstellungen">
+  <button id="back" class="glass circle" aria-label="Zurück" hidden>
+    <svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <h1 class="apptitle" id="apptitle">Wörterbuch</h1>
+  <div class="glass pillbar" id="topActions">
+    <button id="learnTop" aria-label="Lernen" hidden></button>
+    <button id="settingsBtn" aria-label="Einstellungen">
       <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     </button>
   </div>
 </header>
 <main id="view"></main>
 <footer id="dock">
-  <div class="dirs" role="tablist">
+  <div class="dirs glass" role="tablist">
     <button data-dir="auto" class="on">Beide</button>
     <button data-dir="de">DE → EN</button>
     <button data-dir="en">EN → DE</button>
   </div>
-  <div class="search">
-    <svg viewBox="0 0 24 24" width="18" height="18" class="mag"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-    <input id="q" type="search" placeholder="Deutsch oder English…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
-    <button id="clear" class="icon-btn small" aria-label="Löschen" hidden>
-      <svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+  <div class="dockrow">
+    <nav id="tabbar" class="glass">
+      <a href="#" data-tab="home"><svg viewBox="0 0 24 24"><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M6 18l1.4-1.4M16.6 7.4L18 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="12" cy="12" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Heute</a>
+      <a href="#lernen" data-tab="lernen"><svg viewBox="0 0 24 24"><rect x="4" y="6.5" width="13" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 4.5h9.5A2.5 2.5 0 0120 7v9.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>Lernen</a>
+      <a href="#wortschatz" data-tab="wortschatz"><svg viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-3.8-5.5 3.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>Wortschatz</a>
+    </nav>
+    <div class="search glass">
+      <svg viewBox="0 0 24 24" width="19" height="19" class="mag"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M16 16l4.5 4.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      <input id="q" type="search" placeholder="Suchen" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <button id="clear" class="xclear" aria-label="Löschen" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7" stroke="var(--card)" stroke-width="2.2" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <button id="cancel" class="glass circle" aria-label="Abbrechen">
+      <svg viewBox="0 0 24 24" width="22" height="22"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
     </button>
   </div>
-  <nav id="tabbar">
-    <a href="#" data-tab="home"><svg viewBox="0 0 24 24"><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6L18 18M6 18l1.4-1.4M16.6 7.4L18 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/><circle cx="12" cy="12" r="3.6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Heute</a>
-    <a href="#lernen" data-tab="lernen"><svg viewBox="0 0 24 24"><rect x="4" y="6.5" width="13" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 4.5h9.5A2.5 2.5 0 0120 7v9.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>Lernen</a>
-    <a href="#wortschatz" data-tab="wortschatz"><svg viewBox="0 0 24 24"><path d="M6.5 3.5h11v17l-5.5-3.8-5.5 3.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>Wortschatz</a>
-  </nav>
 </footer>
 <div id="sheet" hidden></div>
 <div id="toast" hidden></div>
