@@ -78,9 +78,10 @@ Open the URL in Safari → Share → Add to Home Screen → open from the home s
 
 ## App features (Dec 2026 redesign)
 
-- Tabs: **Heute** (greeting, streak, daily-goal ring, word of the day), **Lernen** (flashcards, article trainer, weekly chart, goal), **Wortschatz** (saved cards with level dots, history, share/export).
+- Tabs: **Heute** (greeting, streak, daily-goal ring, word of the day), **Lernen** (flashcards, weekly chart, goal), **Wortschatz** (saved cards with level dots, history, share/export).
 - Flashcards: saved words are cards in `localStorage['wb.deck']`; Leitner boxes with intervals `INT = [0,1,2,4,8,16,32,64,120]` days; grades Nochmal / Schwer / Gewusst. Older starred words (`wb.saved`) migrate automatically.
-- Article trainer: `window.ARTIKEL` in wotd.js (192 everyday nouns: noun, gender, plural, meaning, note) plus the user's saved nouns.
+- The der/die/das trainer was removed (Dec 2026); `window.ARTIKEL` at the end of wotd.js is no longer used and can be deleted.
+- Theme: Settings → Darstellung (Automatisch / Hell / Dunkel), stored in `wb.theme`; applied before first paint by an inline script in index.html (`html[data-theme]`).
 - Activity per day in `wb.act` (look / rev / quiz) drives streak, ring and chart. Everything stays on the device.
 - UI: bottom dock with search + tab bar (follows the iOS keyboard), view entrance animations, swipe from the left edge to go back, light/dark themes.
 
