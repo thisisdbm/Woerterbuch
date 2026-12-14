@@ -10,6 +10,18 @@ const LS = {
   set(k, v) { try { localStorage.setItem('wb.' + k, JSON.stringify(v)); } catch {} },
 };
 
+/* ---- theme: 'auto' follows the iPhone, 'light' / 'dark' force it */
+function applyTheme(t = LS.get('theme', 'auto')) {
+  const root = document.documentElement;
+  if (t === 'light' || t === 'dark') root.dataset.theme = t; else delete root.dataset.theme;
+  const bg = { light: '#f6f4ef', dark: '#0f1012' };
+  document.querySelectorAll('meta[name="theme-color"]').forEach(m => {
+    const own = m.media.includes('dark') ? 'dark' : 'light';
+    m.content = bg[t === 'light' || t === 'dark' ? t : own];
+  });
+}
+applyTheme();
+
 /* ------------------------------------------------------------ keys (must match build_data.py) */
 function fold(s) {
   s = String(s).trim().toLowerCase().replace(/ß|ẞ/g, 'ss');
@@ -240,21 +252,20 @@ function paint(html, mode = '') {
   view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter');
 }
 
-/* ---- routing: #lernen, #wortschatz, #review, #artikel, #de/<key>, #en/<key> */
+/* ---- routing: #lernen, #wortschatz, #review, #de/<key>, #en/<key> */
 const TABS = ['lernen', 'wortschatz'];
-const TITLES = { review: 'Karteikarten', artikel: 'der · die · das' };
+const TITLES = { review: 'Karteikarten' };
 function setTab(t) { document.querySelectorAll('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.tab === t)); }
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   const m = h.match(/^(de|en)\/(.+)$/);
-  const focus = h === 'review' || h === 'artikel';
+  const focus = h === 'review';
   document.body.classList.toggle('entry', !!m);
   document.body.classList.toggle('focus', focus);
   $('#back').hidden = !(m || focus);
   $('#apptitle').textContent = TITLES[h] || (m ? '' : 'Wörterbuch');
   if (m) { setTab(null); showEntry(m[1], m[2]); return; }
   if (h === 'review') { setTab(null); showReview(); return; }
-  if (h === 'artikel') { setTab(null); showArtikel(); return; }
   if (h !== 'review' && RV && RV.done) RV = null;
   const q = qInput.value.trim();
   if (!h && q) { setTab(null); doSearch(q); return; }
@@ -266,7 +277,7 @@ window.addEventListener('hashchange', route);
 
 $('#back').onclick = () => {
   const h = location.hash.slice(1);
-  if (history.length > 1) history.back(); else location.hash = (h === 'review' || h === 'artikel') ? 'lernen' : '';
+  if (history.length > 1) history.back(); else location.hash = h === 'review' ? 'lernen' : '';
 };
 function clearSearch() { qInput.value = ''; $('#clear').hidden = true; document.body.classList.remove('searching'); }
 $('#clear').onclick = () => { qInput.value = ''; $('#clear').hidden = true; if (location.hash) location.hash = ''; showRecent(); qInput.focus(); };
@@ -337,10 +348,6 @@ view.addEventListener('click', e => {
   if (op) { e.preventDefault(); openWord(op.dataset.k); return; }
   const rv = t.closest('[data-rv]');
   if (rv) { reviewAction(rv.dataset.rv); return; }
-  const ag = t.closest('[data-g]');
-  if (ag && AQ && !AQ.answered) { artAnswer(ag.dataset.g); return; }
-  const aa = t.closest('[data-art]');
-  if (aa) { artAction(aa.dataset.art); return; }
   const st = t.closest('[data-set]');
   if (st) { const [k, v] = st.dataset.set.split(':'); LS.set(k, isNaN(+v) ? v : +v); route(); return; }
   const ws = t.closest('[data-ws]');
@@ -373,7 +380,7 @@ function showHome() {
         <div class="stat-line" style="color:var(--accent)">${CARDS_ICO}<span style="color:var(--ink)"><b>${due}</b>&nbsp;${due === 1 ? 'Karte' : 'Karten'} fällig</span></div>
         <div class="tiny">${done >= g ? 'Tagesziel erreicht – stark!' : `Noch ${g - done} bis zum Tagesziel`}</div>
       </div></div>
-    <div class="cta">${due ? `<a class="btn" href="#review">Wiederholen</a>` : `<a class="btn" href="#artikel">der · die · das</a>`}<a class="btn secondary" href="#lernen">Lernen</a></div>
+    <div class="cta">${due ? `<a class="btn" href="#review">Wiederholen</a><a class="btn secondary" href="#lernen">Lernen</a>` : `<a class="btn secondary" href="#lernen">Lernen</a>`}</div>
   </div>`;
   if (!inst) {
     html += `<div class="card"><div class="banner"><div class="txt"><b>Offline bereit machen</b><span class="tiny">Einmal laden (${mb(META.bytes)}, am besten im WLAN) – danach geht alles ohne Internet.</span></div><button class="btn" id="dl">Laden</button></div>
@@ -966,6 +973,11 @@ $('#settingsBtn').onclick = async () => {
       <div class="row"><span>Vorname</span><input id="nm" type="text" placeholder="optional" value="${esc(LS.get('name', ''))}" autocomplete="given-name"></div>
       <div class="tiny" style="padding-top:8px">Nur für die Begrüßung. Bleibt auf diesem iPhone.</div>
     </div>
+    <div class="sec-title">Darstellung</div>
+    <div class="card">
+      <div class="seg" id="themeSeg" style="margin-top:0">${[['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, l]) => `<button data-theme="${k}" class="${LS.get('theme', 'auto') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="tiny" style="padding-top:8px">„Automatisch“ folgt der iPhone-Einstellung.</div>
+    </div>
     <div class="sec-title">Offline-Daten</div>
     <div class="card">
       <div class="row"><span>Status</span><span>${inst ? `<span class="ok">Offline bereit</span>` : 'Nur online'}</span></div>
@@ -986,6 +998,11 @@ $('#settingsBtn').onclick = async () => {
   $('#closeSheet').onclick = close;
   $('#nm').oninput = ev => LS.set('name', ev.target.value.slice(0, 30));
   $('#rate').oninput = ev => LS.set('rate', +ev.target.value);
+  $('#themeSeg').onclick = ev => {
+    const b = ev.target.closest('button[data-theme]'); if (!b) return;
+    LS.set('theme', b.dataset.theme); applyTheme(b.dataset.theme);
+    $('#themeSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  };
   $('#redl').onclick = () => { sh.hidden = true; LS.set('installedMeta', null); location.hash = ''; clearSearch(); loadMeta().then(showHome); };
 };
 
@@ -1003,7 +1020,7 @@ function showLernen() {
   window.scrollTo(0, 0);
   const d = deck(), t = today();
   const due = d.filter(c => c.due <= t).length, learning = d.filter(c => c.box > 0 && c.box < 5).length, solid = d.filter(c => c.box >= 5).length;
-  const cdir = LS.get('cdir', 'de'), g = goal(), best = LS.get('artBest', 0);
+  const cdir = LS.get('cdir', 'de'), g = goal();
   const sub = due ? `${due} ${due === 1 ? 'Karte ist' : 'Karten sind'} heute dran.` : d.length ? 'Alles wiederholt – morgen geht’s weiter.' : 'Tippe bei Wörtern auf „Lernen“, um Karten zu sammeln.';
   paint(`
     <div class="tiles">
@@ -1017,15 +1034,10 @@ function showLernen() {
       <div class="seg">${[['de', 'DE → EN'], ['en', 'EN → DE'], ['mix', 'Gemischt']].map(([k, l]) => `<button data-set="cdir:${k}" class="${cdir === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="cta">${due ? `<button class="btn" data-rv="start">Wiederholen</button>` : ''}${d.length ? `<button class="btn ${due ? 'secondary' : ''}" data-rv="practice">${due ? 'Freies Üben' : 'Trotzdem üben'}</button>` : ''}</div>
     </div>
-    <div class="card tap" style="cursor:pointer" onclick="location.hash='artikel'">
-      <div class="mode-card"><div class="ico art3"><span class="art m">der</span><br><span class="art f">die</span><br><span class="art n">das</span></div>
-        <div class="txt"><b>Artikel-Training</b><div class="tiny">10 Nomen pro Runde · ${window.ARTIKEL ? window.ARTIKEL.length : 0} Alltagswörter + deine eigenen${best ? ` · Bestwert ${best}/10` : ''}</div></div>
-        <svg viewBox="0 0 24 24" width="20" height="20" style="color:var(--ink3)"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-    </div>
     <div class="card"><div class="sec-title">Diese Woche</div>${weekHtml()}</div>
     <div class="card"><div class="sec-title">Tagesziel</div>
       <div class="goalpick">${[5, 10, 20, 30, 50].map(n => `<button data-set="goal:${n}" class="${g === n ? 'on' : ''}">${n}</button>`).join('')}</div>
-      <div class="tiny" style="margin-top:8px">Karten und Quizantworten pro Tag. Jeder Nachschlag hält deine Serie am Leben.</div></div>`, 'lernen');
+      <div class="tiny" style="margin-top:8px">Wiederholte Karten pro Tag. Jeder Nachschlag hält deine Serie am Leben.</div></div>`, 'lernen');
 }
 
 /* ------------------------------------------------------------ flashcard review */
@@ -1105,54 +1117,7 @@ function reviewDone() {
   paint(`<div class="card done-card"><div class="big">${g >= a + h ? 'Stark gemacht!' : 'Geschafft!'}</div>
     <div class="nums"><div><b style="color:var(--good)">${g}</b><span>gewusst</span></div><div><b style="color:var(--warm)">${h}</b><span>schwer</span></div><div><b style="color:var(--bad)">${a}</b><span>nochmal</span></div></div>
     <div class="muted small">${FLAME.replace('class="flame"', 'class="flame" style="width:16px;height:16px;vertical-align:-3px"')} ${st} ${st === 1 ? 'Tag' : 'Tage'} in Folge · Tagesziel ${Math.min(done, goalN)}/${goalN}</div>
-    <div class="cta"><a class="btn" href="#lernen">Fertig</a><a class="btn secondary" href="#artikel">der · die · das</a></div></div>`, 'review');
-}
-
-/* ------------------------------------------------------------ article trainer */
-let AQ = null;
-function artPool() {
-  const own = deck().filter(c => c.ns === 'de' && /^[mfn]$/.test(c.gen)).map(c => [stripArt(c.h, c.gen), c.gen, '', c.m, '']);
-  const base = (window.ARTIKEL || []).filter(x => !own.some(o => o[0] === x[0]));
-  return [...base, ...own];
-}
-function startArt() { AQ = { items: shuffle(artPool()).slice(0, 10), i: 0, score: 0, wrong: [], answered: null, run: 0, bestRun: 0 }; }
-function showArtikel() { if (!AQ || AQ.i >= AQ.items.length) startArt(); renderArt(); }
-function renderArt(anim = true) {
-  const q = AQ;
-  if (q.i >= q.items.length) return artDone();
-  const [w, g, pl, mean, note] = q.items[q.i], ans = q.answered, ok = ans === g;
-  const info = ans ? `${pl ? (pl === '—' ? 'kein Plural' : `Plural: die ${esc(pl)}`) + ' · ' : ''}${esc(mean || '')}${note ? `<div class="note">${esc(note)}</div>` : ''}` : '&nbsp;';
-  const html = `<div class="rv-top"><div class="progress"><div style="width:${(q.i / q.items.length * 100).toFixed(1)}%"></div></div><span class="count">${q.score} ✓</span></div>
-    <div class="card qz-word ${ans && !ok ? 'wrong' : ''}"><div class="w">${ans ? `<span class="art ${g}">${ART[g]}</span> ` : ''}${esc(w)}</div><div class="info">${info}</div></div>
-    <div class="qz-btns">${['m', 'f', 'n'].map(x => `<button data-g="${x}" class="${ans && x === g ? 'right' : ''} ${ans === x && !ok ? 'picked-wrong' : ''}" ${ans ? 'disabled' : ''}>${ART[x]}</button>`).join('')}</div>
-    ${ans && !ok ? `<div class="qz-next"><button class="btn wide" data-art="next">Weiter</button></div>` : ''}`;
-  if (anim) paint(html, 'artikel'); else { view.innerHTML = html; view.dataset.mode = 'artikel'; }
-}
-function artAnswer(g) {
-  const q = AQ, it = q.items[q.i];
-  q.answered = g; logAct('quiz');
-  if (g === it[1]) { q.score++; q.run++; q.bestRun = Math.max(q.bestRun, q.run); renderArt(false); speak(ART[it[1]] + ' ' + it[0]); setTimeout(() => { if (location.hash === '#artikel' && AQ === q && q.answered === g) artAction('next'); }, 850); }
-  else { q.run = 0; q.wrong.push(it); renderArt(false); }
-}
-function artAction(a) {
-  const q = AQ;
-  if (a === 'next') { if (!q || q.answered === null) return; q.i++; q.answered = null; renderArt(); }
-  else if (a === 'again') { startArt(); renderArt(); }
-  else if (a === 'learn') {
-    let n = 0;
-    for (const [w, g, , mean] of q.wrong) { const item = { ns: 'de', key: fold(w), h: w, gen: g, m: mean || '', src: 'artikel' }; if (!inDeck('de', item.key)) { toggleCard(item); n++; } }
-    toast(n ? `${n} ${n === 1 ? 'Karte' : 'Karten'} hinzugefügt` : 'Schon alle im Wortschatz');
-    const b = view.querySelector('[data-art="learn"]'); if (b) b.remove();
-  }
-}
-function artDone() {
-  const q = AQ, best = Math.max(LS.get('artBest', 0), q.score); LS.set('artBest', best);
-  const msg = q.score === 10 ? 'Perfekt!' : q.score >= 8 ? 'Sehr gut!' : q.score >= 5 ? 'Gut dabei!' : 'Weiter üben!';
-  paint(`<div class="card done-card"><div class="big">${msg}</div>
-    <div class="nums"><div><b>${q.score}/10</b><span>richtig</span></div><div><b>${q.bestRun}</b><span>beste Serie</span></div><div><b>${best}/10</b><span>Bestwert</span></div></div>
-    ${q.wrong.length ? `<div class="chips" style="justify-content:center;margin-bottom:12px">${q.wrong.map(([w, g]) => `<span class="chip"><span class="art ${g}">${ART[g]}</span>${esc(w)}</span>`).join('')}</div>
-      <button class="pill" data-art="learn">${CARDS_ICO}Fehler als Lernkarten</button>` : ''}
-    <div class="cta"><button class="btn" data-art="again">Neue Runde</button><a class="btn secondary" href="#lernen">Fertig</a></div></div>`, 'artikel');
+    <div class="cta"><a class="btn" href="#lernen">Fertig</a></div></div>`, 'review');
 }
 
 /* ------------------------------------------------------------ Wortschatz tab */
