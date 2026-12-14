@@ -171,104 +171,237 @@ function link(ns, key) { return `#${ns}/${encodeURIComponent(key)}`; }
 /* ------------------------------------------------------------ state + routing */
 let dir = LS.get('dir', 'auto');
 const history_ = () => LS.get('history', []);
-const saved = () => LS.get('saved', []);
 function addHistory(item) {
   const h = history_().filter(x => !(x.ns === item.ns && x.key === item.key));
-  h.unshift(item); LS.set('history', h.slice(0, 50));
+  h.unshift(item); LS.set('history', h.slice(0, 60));
+  logAct('look');
 }
-function isSaved(ns, key) { return saved().some(x => x.ns === ns && x.key === key); }
-function toggleSaved(item) {
-  let s = saved();
-  if (s.some(x => x.ns === item.ns && x.key === item.key)) s = s.filter(x => !(x.ns === item.ns && x.key === item.key));
-  else s.unshift(item);
-  LS.set('saved', s); return isSaved(item.ns, item.key);
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+/* ---- activity: streak + daily goal (stored per day number) */
+const today = () => dayNumber();
+const acts = () => LS.get('act', {});
+function logAct(kind, n = 1) {
+  const a = acts(), d = today();
+  a[d] = a[d] || {}; a[d][kind] = (a[d][kind] || 0) + n;
+  for (const k of Object.keys(a)) if (+k < d - 120) delete a[k];
+  LS.set('act', a);
+}
+function streak() { const a = acts(); let d = today(); if (!a[d]) d--; let s = 0; while (a[d]) { s++; d--; } return s; }
+const learnedOn = d => { const x = acts()[d] || {}; return (x.rev || 0) + (x.quiz || 0); };
+const goal = () => LS.get('goal', 10);
+
+/* ---- deck: saved words are flashcards (Leitner boxes with growing intervals) */
+const INT = [0, 1, 2, 4, 8, 16, 32, 64, 120];
+function newCard(x) {
+  return { ns: x.ns, key: x.key, h: x.h, gen: x.gen || '', m: x.m || x.g || '', ex: x.ex || null, k: x.k || '', de: x.de || '',
+    src: x.src || 'dict', box: 0, due: today(), reps: 0, lapses: 0, added: today() };
+}
+function deck() {
+  let d = LS.get('deck', null);
+  if (!d) { d = LS.get('saved', []).map(newCard); LS.set('deck', d); }   // starred words from earlier versions become cards
+  return d;
+}
+const saveDeck = d => LS.set('deck', d);
+const cid = c => c.ns + ':' + c.key;
+const inDeck = (ns, key) => deck().some(c => c.ns === ns && c.key === key);
+function toggleCard(item) {
+  let d = deck();
+  if (d.some(c => c.ns === item.ns && c.key === item.key)) { saveDeck(d.filter(c => !(c.ns === item.ns && c.key === item.key))); return false; }
+  d.unshift(newCard(item)); saveDeck(d); return true;
+}
+const dueCards = () => deck().filter(c => c.due <= today());
+function grade(c, g) {
+  c.reps++;
+  if (g === 0) { c.box = 0; c.lapses++; c.due = today(); }
+  else if (g === 1) { c.box = Math.max(1, c.box); c.due = today() + Math.max(1, Math.round(INT[c.box] / 2)); }
+  else { c.box = Math.min(INT.length - 1, c.box + 1); c.due = today() + INT[c.box]; }
+}
+function nextLabel(c, g) {
+  if (g === 0) return 'gleich';
+  const box = g === 1 ? Math.max(1, c.box) : Math.min(INT.length - 1, c.box + 1);
+  const days = g === 1 ? Math.max(1, Math.round(INT[box] / 2)) : INT[box];
+  return days === 1 ? '1 Tag' : days < 60 ? days + ' Tage' : Math.round(days / 30) + ' Mon.';
+}
+const dots = c => `<span class="lv">${[1, 2, 3, 4, 5].map(i => `<i class="${c.box >= i ? 'on' : ''}"></i>`).join('')}</span>`;
+function stripArt(h, gen) { const a = ART[gen]; return a && h.startsWith(a + ' ') ? h.slice(a.length + 1) : h; }
+const CARDS_ICO = '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="4" y="6.5" width="13" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 4.5h9.5A2.5 2.5 0 0120 7v9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+const CHECK_ICO = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const FLAME = '<svg class="flame" viewBox="0 0 24 24"><path d="M12 2.5c.6 3.2-1.4 4.9-3 6.7C7.4 11 6 12.9 6 15.4 6 19 8.8 21.5 12 21.5s6-2.5 6-6.1c0-2.6-1.3-4.4-2.6-5.7-.3 1.4-1 2.4-2.1 2.9.4-3.6-.3-7.1-1.3-10.1z" fill="currentColor"/></svg>';
+function learnBtn(item) {
+  const on = inDeck(item.ns, item.key);
+  return `<button class="pill ${on ? 'on' : ''}" data-learn='${esc(JSON.stringify(item))}'>${on ? CHECK_ICO + 'Im Wortschatz' : CARDS_ICO + 'Lernen'}</button>`;
 }
 
+/* ---- view helper: render with a gentle entrance */
+function paint(html, mode = '') {
+  view.innerHTML = html;
+  view.dataset.mode = mode;
+  view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter');
+}
+
+/* ---- routing: #lernen, #wortschatz, #review, #artikel, #de/<key>, #en/<key> */
+const TABS = ['lernen', 'wortschatz'];
+const TITLES = { review: 'Karteikarten', artikel: 'der · die · das' };
+function setTab(t) { document.querySelectorAll('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.tab === t)); }
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   const m = h.match(/^(de|en)\/(.+)$/);
+  const focus = h === 'review' || h === 'artikel';
   document.body.classList.toggle('entry', !!m);
-  $('#back').hidden = !m;
-  if (m) { showEntry(m[1], m[2]); return; }
+  document.body.classList.toggle('focus', focus);
+  $('#back').hidden = !(m || focus);
+  $('#apptitle').textContent = TITLES[h] || (m ? '' : 'Wörterbuch');
+  if (m) { setTab(null); showEntry(m[1], m[2]); return; }
+  if (h === 'review') { setTab(null); showReview(); return; }
+  if (h === 'artikel') { setTab(null); showArtikel(); return; }
+  if (h !== 'review' && RV && RV.done) RV = null;
   const q = qInput.value.trim();
-  if (q) doSearch(q); else showHome();
+  if (!h && q) { setTab(null); doSearch(q); return; }
+  const tab = TABS.includes(h) ? h : 'home';
+  setTab(tab);
+  if (tab === 'lernen') showLernen(); else if (tab === 'wortschatz') showWortschatz(); else showHome();
 }
 window.addEventListener('hashchange', route);
 
-$('#back').onclick = () => { if (history.length > 1) history.back(); else location.hash = ''; };
-$('#clear').onclick = () => { qInput.value = ''; $('#clear').hidden = true; if (location.hash) location.hash = ''; else showHome(); qInput.focus(); };
+$('#back').onclick = () => {
+  const h = location.hash.slice(1);
+  if (history.length > 1) history.back(); else location.hash = (h === 'review' || h === 'artikel') ? 'lernen' : '';
+};
+function clearSearch() { qInput.value = ''; $('#clear').hidden = true; document.body.classList.remove('searching'); }
+$('#clear').onclick = () => { qInput.value = ''; $('#clear').hidden = true; if (location.hash) location.hash = ''; showRecent(); qInput.focus(); };
+document.querySelectorAll('#tabbar a').forEach(a => a.addEventListener('click', ev => {
+  ev.preventDefault();
+  clearSearch(); qInput.blur();
+  const target = a.dataset.tab === 'home' ? '' : a.dataset.tab;
+  if (location.hash.slice(1) === target) { route(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  else location.hash = target;
+}));
 document.querySelectorAll('.dirs button').forEach(b => {
   b.classList.toggle('on', b.dataset.dir === dir);
+  b.onmousedown = ev => ev.preventDefault();          // keep the keyboard open
   b.onclick = () => {
     dir = b.dataset.dir; LS.set('dir', dir);
     document.querySelectorAll('.dirs button').forEach(x => x.classList.toggle('on', x === b));
     if (qInput.value.trim()) doSearch(qInput.value.trim());
   };
 });
-let tmr;
+let tmr, blurTmr, focusHash = null;
 qInput.addEventListener('input', () => {
   $('#clear').hidden = !qInput.value;
   clearTimeout(tmr);
   tmr = setTimeout(() => {
     const q = qInput.value.trim();
     if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-    document.body.classList.remove('entry'); $('#back').hidden = true;
-    if (q) doSearch(q); else showHome();
+    document.body.classList.remove('entry', 'focus'); $('#back').hidden = true; $('#apptitle').textContent = 'Wörterbuch'; setTab(null);
+    if (q) doSearch(q); else showRecent();
   }, 120);
 });
 qInput.addEventListener('keydown', e => {
   if (e.key === 'Enter') { const first = view.querySelector('.res'); if (first) first.click(); qInput.blur(); }
 });
-qInput.addEventListener('focus', () => { if (location.hash) { qInput.select(); } });
+qInput.addEventListener('focus', () => {
+  clearTimeout(blurTmr);
+  document.body.classList.add('searching');
+  focusHash = location.hash;
+  if (!qInput.value.trim()) showRecent(); else if (location.hash) qInput.select();
+});
+qInput.addEventListener('blur', () => {
+  blurTmr = setTimeout(() => {
+    if (qInput.value.trim()) return;
+    document.body.classList.remove('searching');
+    if (view.dataset.mode === 'recent' && location.hash === focusHash) route();
+  }, 250);
+});
+function showRecent() {
+  const h = history_().slice(0, 8);
+  paint(h.length ? `<div class="sec-title">Zuletzt gesucht</div><div class="card results">${h.map(resItem).join('')}</div>`
+    : `<div class="empty">Deutsch oder English eingeben.<br><span class="tiny">Inflected forms work too („ging“ → gehen), and umlauts are optional („uber“ → über).</span></div>`, 'recent');
+}
 
 view.addEventListener('click', e => {
-  const tok = e.target.closest('.tok');
+  const t = e.target;
+  const tok = t.closest('.tok');
   if (tok) { e.preventDefault(); go('de', fold(tok.dataset.w)); return; }
-  const sp = e.target.closest('[data-speak]');
-  if (sp) { e.preventDefault(); speak(sp.dataset.speak, sp.dataset.lang || 'de-DE'); return; }
-  const wn = e.target.closest('[data-wnav]');
+  const sp = t.closest('[data-speak]');
+  if (sp) { e.preventDefault(); e.stopPropagation(); speak(sp.dataset.speak, sp.dataset.lang || 'de-DE'); return; }
+  const lb = t.closest('[data-learn]');
+  if (lb) {
+    const item = JSON.parse(lb.dataset.learn); const on = toggleCard(item);
+    lb.classList.toggle('on', on); lb.innerHTML = on ? CHECK_ICO + 'Im Wortschatz' : CARDS_ICO + 'Lernen';
+    toast(on ? 'Zum Lernen hinzugefügt' : 'Aus dem Wortschatz entfernt'); return;
+  }
+  const wn = t.closest('[data-wnav]');
   if (wn) { wdOff[wn.dataset.wnav] += +wn.dataset.d; const w = $('#wotd'); if (w) w.innerHTML = wotdHtml(); return; }
-  const op = e.target.closest('[data-open]');
+  const op = t.closest('[data-open]');
   if (op) { e.preventDefault(); openWord(op.dataset.k); return; }
+  const rv = t.closest('[data-rv]');
+  if (rv) { reviewAction(rv.dataset.rv); return; }
+  const ag = t.closest('[data-g]');
+  if (ag && AQ && !AQ.answered) { artAnswer(ag.dataset.g); return; }
+  const aa = t.closest('[data-art]');
+  if (aa) { artAction(aa.dataset.art); return; }
+  const st = t.closest('[data-set]');
+  if (st) { const [k, v] = st.dataset.set.split(':'); LS.set(k, isNaN(+v) ? v : +v); route(); return; }
+  const ws = t.closest('[data-ws]');
+  if (ws) { wsAction(ws.dataset.ws); return; }
 });
 function go(ns, key) { location.hash = `${ns}/${encodeURIComponent(key)}`; }
 
-/* ------------------------------------------------------------ home */
+/* ------------------------------------------------------------ home (Heute) */
+function greeting() {
+  const h = new Date().getHours(), n = String(LS.get('name', '')).trim();
+  const g = h < 5 ? 'Gute Nacht' : h < 11 ? 'Guten Morgen' : h < 14 ? 'Mahlzeit' : h < 18 ? 'Guten Tag' : h < 23 ? 'Guten Abend' : 'Gute Nacht';
+  return g + (n ? ', ' + n : '');
+}
+function ringHtml(val, max) {
+  const r = 36, C = +(2 * Math.PI * r).toFixed(2), p = Math.min(1, val / max);
+  return `<div class="ring ${p >= 1 ? 'done' : ''}"><svg viewBox="0 0 84 84"><circle class="track" cx="42" cy="42" r="${r}"/><circle class="val" cx="42" cy="42" r="${r}" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-to="${(C * (1 - p)).toFixed(2)}"/></svg><div class="num"><b>${val}</b><span>von ${max}</span></div></div>`;
+}
+function animateRings() { requestAnimationFrame(() => setTimeout(() => view.querySelectorAll('circle[data-to]').forEach(c => c.setAttribute('stroke-dashoffset', c.dataset.to)), 60)); }
 function showHome() {
   window.scrollTo(0, 0);
-  const inst = isInstalled();
-  const net = window.NET_META;
-  const upd = inst && net && net.version !== META.version;
-  let html = '';
+  const inst = isInstalled(), net = window.NET_META, upd = inst && net && net.version !== META.version;
+  const st = streak(), done = learnedOn(today()), g = goal(), due = dueCards().length;
+  const date = new Date().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
+  const flame = FLAME.replace('class="flame"', `class="flame ${st ? '' : 'off'}"`);
+  let html = `<div class="card hello">
+    <div class="greet">${esc(greeting())}</div><div class="date">${esc(date)}</div>
+    <div class="hello-row">${ringHtml(done, g)}
+      <div class="hello-stats">
+        <div class="stat-line">${flame}${st ? `<b>${st}</b>&nbsp;${st === 1 ? 'Tag' : 'Tage'} in Folge` : 'Starte heute deine Serie'}</div>
+        <div class="stat-line" style="color:var(--accent)">${CARDS_ICO}<span style="color:var(--ink)"><b>${due}</b>&nbsp;${due === 1 ? 'Karte' : 'Karten'} fällig</span></div>
+        <div class="tiny">${done >= g ? 'Tagesziel erreicht – stark!' : `Noch ${g - done} bis zum Tagesziel`}</div>
+      </div></div>
+    <div class="cta">${due ? `<a class="btn" href="#review">Wiederholen</a>` : `<a class="btn" href="#artikel">der · die · das</a>`}<a class="btn secondary" href="#lernen">Lernen</a></div>
+  </div>`;
   if (!inst) {
-    html += `<div class="card hero"><h2>Offline bereit machen</h2>
-      <p class="muted small" style="margin:0 0 12px">Download the whole dictionary once (about ${mb(META.bytes)}, best on Wi-Fi). After that every lookup works without internet. Until then, words load online as you look them up.</p>
-      <button class="btn" id="dl">Herunterladen</button>
+    html += `<div class="card"><div class="banner"><div class="txt"><b>Offline bereit machen</b><span class="tiny">Einmal laden (${mb(META.bytes)}, am besten im WLAN) – danach geht alles ohne Internet.</span></div><button class="btn" id="dl">Laden</button></div>
       <div id="dlp" hidden><div class="progress"><div></div></div><div class="tiny" id="dlt"></div></div></div>`;
   } else if (upd) {
-    html += `<div class="card"><div class="row"><div><b>Update verfügbar</b><div class="tiny">Neue Wörterbuchdaten vom ${esc(net.built)}</div></div><button class="btn secondary" id="dl">Laden</button></div>
+    html += `<div class="card"><div class="banner"><div class="txt"><b>Update verfügbar</b><span class="tiny">Neue Wörterbuchdaten vom ${esc(net.built)}</span></div><button class="btn secondary" id="dl">Laden</button></div>
       <div id="dlp" hidden><div class="progress"><div></div></div><div class="tiny" id="dlt"></div></div></div>`;
   }
   if (window.WOTD) html += `<div id="wotd">${wotdHtml()}</div>`;
-  const s = saved(), h = history_();
-  if (s.length) html += `<div class="sec-title">Gespeichert</div><div class="card results">${s.slice(0, 30).map(resItem).join('')}</div>`;
-  if (h.length) html += `<div class="sec-title">Zuletzt</div><div class="card results">${h.slice(0, 15).map(resItem).join('')}</div>`;
-  if (!s.length && !h.length && !window.WOTD) html += `<div class="empty">Type a German or English word.<br><span class="tiny">Tip: inflected forms like „ging“ or „Häuser“ work too. Umlauts are optional: „uber“ finds „über“.</span></div>`;
-  view.innerHTML = html;
+  const h = history_();
+  if (h.length) html += `<div class="sec-title">Zuletzt nachgeschlagen</div><div class="hscroll">${h.slice(0, 14).map(x =>
+    `<a class="chip" href="${link(x.ns, x.key)}">${x.gen && ART[x.gen] ? `<span class="art ${x.gen}">${ART[x.gen]}</span>` : ''}${esc(x.h)}</a>`).join('')}</div>`;
+  paint(html, 'home');
+  animateRings();
   const b = $('#dl');
   if (b) b.onclick = async () => {
     b.disabled = true; $('#dlp').hidden = false;
     const bar = $('#dlp .progress > div'), t = $('#dlt');
     try {
       await downloadAll((p, d, tot) => { bar.style.width = (p * 100).toFixed(1) + '%'; t.textContent = `${mb(d)} von ${mb(tot)}`; });
-      toast('Fertig — das Wörterbuch funktioniert jetzt offline.', 3500); showHome();
+      toast('Fertig – das Wörterbuch funktioniert jetzt offline.', 3500); showHome();
     } catch (err) { b.disabled = false; t.textContent = 'Unterbrochen: ' + err.message + '. Tippe erneut, es geht dort weiter.'; }
   };
 }
 function resItem(x) {
   const art = x.gen && ART[x.gen] ? `<span class="art ${x.gen}">${ART[x.gen]}</span>` : '';
-  const pre = x.ns === 'en' ? '<span class="tiny">EN </span>' : '';
-  return `<a class="res" href="${link(x.ns, x.key)}"><div class="w">${pre}${art}${esc(x.h)}${x.via ? ` <span class="arrow">→ ${esc(x.via)}</span>` : ''}</div>${x.g ? `<div class="g">${esc(x.g)}</div>` : ''}</a>`;
+  const pre = x.ns === 'en' ? '<span class="tiny">EN&nbsp;</span>' : '';
+  return `<a class="res ${x.gen ? 'g-' + x.gen : ''}" href="${link(x.ns, x.key)}"><div class="w">${pre}${art}${esc(x.h)}${x.via ? ` <span class="arrow">→ ${esc(x.via)}</span>` : ''}</div>${x.g ? `<div class="g">${esc(x.g)}</div>` : ''}</a>`;
 }
 
 /* ------------------------------------------------------------ search */
@@ -342,7 +475,7 @@ async function doSearch(q) {
     const enHtml = en.length ? `<div class="sec-title">English → Deutsch</div><div class="card results">${en.map(resItem).join('')}</div>` : '';
     html = (!exactDe && exactEn) ? enHtml + deHtml : deHtml + enHtml;
     if (!html) html = `<div class="empty">Nichts gefunden für „${esc(q)}“.<br><span class="tiny">${isInstalled() ? '' : 'Offline? Download the dictionary on the home screen first.'}</span></div>`;
-    view.innerHTML = html;
+    view.innerHTML = html; view.dataset.mode = 'search';
   } catch (err) {
     if (my !== searchSeq) return;
     view.innerHTML = `<div class="empty">Konnte nicht laden (${esc(err.message)}).<br><span class="tiny">You seem to be offline and the dictionary isn't downloaded yet.</span></div>`;
@@ -379,7 +512,7 @@ function wotdHtml() {
       <div class="mean">${esc(e.en)}</div>
       <div class="ex"><div class="de">${tokens(e.x)} <button class="icon-btn small" style="display:inline-grid;vertical-align:middle;color:var(--ink3)" data-speak="${esc(e.x)}">${SPK}</button></div><div class="en">${esc(e.xe)}</div></div>
       ${e.n ? `<div class="note">${esc(e.n)}</div>` : ''}
-      <div class="actions2"><button class="open" data-open="de" data-k="${esc(e.k)}">Im Wörterbuch öffnen →</button></div>
+      <div class="actions2">${learnBtn({ ns: 'de', key: fold(e.k), k: e.k, h: e.h, gen: e.g || '', m: e.en, ex: [e.x, e.xe], src: 'wotd' })}<button class="open" data-open="de" data-k="${esc(e.k)}">Im Wörterbuch →</button></div>
     </div>`;
   }
   if (W.en?.length) {
@@ -392,7 +525,8 @@ function wotdHtml() {
       <div class="mean">${esc(e.d)}</div>
       <div class="ex"><div class="de">${esc(e.x)} <button class="icon-btn small" style="display:inline-grid;vertical-align:middle;color:var(--ink3)" data-speak="${esc(e.x)}" data-lang="en-GB">${SPK}</button></div></div>
       ${e.n ? `<div class="note">${esc(e.n)}</div>` : ''}
-      <div class="actions2"><span class="tiny" style="align-self:center">Deutsch:</span>${e.de.split(/,\s*|;\s*/).map(w => `<button class="chip" data-open="de" data-k="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+      <div class="actions2">${learnBtn({ ns: 'en', key: enKey(e.w), h: e.w, m: e.d, de: e.de, ex: [e.x, ''], src: 'wotd' })}</div>
+      <div class="actions2" style="margin-top:8px"><span class="tiny" style="align-self:center">Deutsch:</span>${e.de.split(/,\s*|;\s*/).map(w => `<button class="chip" data-open="de" data-k="${esc(w)}">${esc(w)}</button>`).join('')}</div>
     </div>`;
   }
   return out;
@@ -689,6 +823,11 @@ async function showDe(key) {
     const ipa = ws.find(w => w.ipa)?.ipa;
     const item = { ns: 'de', key, h: c.h, g: e.g, gen: g1 };
     if (!firstHead) { firstHead = item; addHistory(item); }
+    let cex = null;
+    for (const w of ws) for (const sn of w.s) for (const x of sn.x || []) if (!cex && x[1]) cex = [x[0], x[1]];
+    const strip = t => String(t).replace(/\[[^\]]*\]|\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim();
+    if (!cex && sents.length) cex = [strip(sents[0][0]), strip(sents[0][1])];
+    if (!cex && e.x?.length) cex = e.x[0];
     const enMain = [];
     for (const L of mainLines.slice(0, 2)) for (const v of splitVariants(L[0][1])) { const cv = cleanDing(v); if (cv && !enMain.includes(cv) && enMain.length < 6) enMain.push(cv); }
     if (!enMain.length) for (const w of ws) for (const sn of w.s.slice(0, 2)) { const g = sn.g.split(' — ').pop(); if (enMain.length < 4) enMain.push(g.length > 50 ? g.slice(0, 50) + '…' : g); }
@@ -696,10 +835,11 @@ async function showDe(key) {
     html += `<div class="card">
       <div class="head"><h1>${g1 ? `<span class="art ${g1}">${ART[g1]}</span>` : ''}${esc(c.h)}</h1>
         <div class="actions"><button class="icon-btn" data-speak="${esc((g1 ? ART[g1] + ' ' : '') + c.h)}" aria-label="Aussprechen">${SPK}</button>
-        <button class="icon-btn star ${isSaved('de', key) ? 'starred' : ''}" data-save='${esc(JSON.stringify(item))}' aria-label="Speichern">${isSaved('de', key) ? STAR_ON : STAR}</button></div></div>
+        </div></div>
       ${ipa ? `<div class="ipa">${esc(ipa)}</div>` : ''}
       ${[...new Set(ws.map(w => w.p))].map(p => `<span class="pos">${esc(p)}</span>`).join('')}
       ${enMain.length ? `<div class="en-main">${enMain.map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
+      <div class="learn-row">${learnBtn({ ...item, m: enMain.slice(0, 3).join(', ') || e.g, ex: cex })}</div>
     </div>`;
 
     // Wiktionary meanings + tables
@@ -749,20 +889,31 @@ async function showDe(key) {
     <a href="https://www.duden.de/suchen/dudenonline/${encodeURIComponent(h0)}" target="_blank" rel="noopener">Duden</a>
     <a href="https://en.wiktionary.org/wiki/${encodeURIComponent(h0)}#German" target="_blank" rel="noopener">Wiktionary</a>
     <a href="https://www.linguee.de/deutsch-englisch/search?query=${encodeURIComponent(h0)}" target="_blank" rel="noopener">Linguee</a></div></div>`;
-  view.innerHTML = html;
+  paint(html, 'entry');
   wireEntry();
 }
 
 async function showEn(key) {
   const s = await shard('en', key);
   const e = s.e[key];
-  if (!e) { view.innerHTML = `<div class="empty">Kein Eintrag für „${esc(key)}“.</div>`; return; }
+  if (!e) {
+    const c = deck().find(x => x.ns === 'en' && x.key === key);   // word-of-the-day words not in the dictionary
+    if (c) {
+      paint(`<div class="card"><div class="head"><h1>${esc(c.h)}</h1><div class="actions"><button class="icon-btn" data-speak="${esc(sayEn(c.h))}" data-lang="en-GB">${SPK}</button></div></div>
+        <div class="mean" style="margin-top:10px;font-weight:600">${esc(c.m)}</div>${c.ex && c.ex[0] ? `<div class="ex"><div class="de">${esc(c.ex[0])}</div></div>` : ''}
+        ${c.de ? `<div class="en-main">${c.de.split(/,\s*/).map(x => `<button class="chip" data-open="${esc(x)}" data-k="${esc(x)}">${esc(x)}</button>`).join('')}</div>` : ''}
+        <div class="learn-row">${learnBtn(c)}</div></div>`, 'entry');
+      return;
+    }
+    paint(`<div class="empty">Kein Eintrag für „${esc(key)}“.</div>`, 'entry'); return;
+  }
   const item = { ns: 'en', key, h: e.h || key, g: e.g };
   addHistory(item);
   let html = `<div class="card"><div class="head"><h1>${esc(e.h || key)}</h1>
     <div class="actions"><button class="icon-btn" data-speak="${esc(e.h || key)}" data-lang="en-GB">${SPK}</button>
-    <button class="icon-btn star ${isSaved('en', key) ? 'starred' : ''}" data-save='${esc(JSON.stringify(item))}'>${isSaved('en', key) ? STAR_ON : STAR}</button></div></div>
-    ${e.g ? `<div class="en-main">${e.g.split(', ').map(x => `<a href="${link('de', fold(x))}"><span>${esc(x)}</span></a>`).join('')}</div>` : ''}</div>`;
+    </div></div>
+    ${e.g ? `<div class="en-main">${e.g.split(', ').map(x => `<a href="${link('de', fold(x))}"><span>${esc(x)}</span></a>`).join('')}</div>` : ''}
+    <div class="learn-row">${learnBtn({ ...item, m: e.g })}</div></div>`;
   if (e.t?.length) {
     // group by POS + sense
     const groups = new Map();
@@ -788,17 +939,11 @@ async function showEn(key) {
     html += `<div class="card"><div class="sec-title">Auch in deutschen Definitionen</div><div class="chips">${e.rg.map(([w, pos, gen]) =>
       `<a class="chip" href="${link('de', fold(w))}">${gen && gen.length === 1 && ART[gen] ? `<span class="art ${gen}">${ART[gen]}</span>` : ''}${esc(w)} <span class="tiny">${esc(pos)}</span></a>`).join('')}</div></div>`;
   }
-  view.innerHTML = html;
+  paint(html, 'entry');
   wireEntry();
 }
 
 function wireEntry() {
-  view.querySelectorAll('[data-save]').forEach(b => b.onclick = () => {
-    const item = JSON.parse(b.dataset.save);
-    const on = toggleSaved(item);
-    b.classList.toggle('starred', on); b.innerHTML = on ? STAR_ON : STAR;
-    toast(on ? 'Gespeichert' : 'Entfernt');
-  });
   view.querySelectorAll('[data-more]').forEach(b => b.onclick = () => {
     b.previousElementSibling.querySelectorAll('li[hidden]').forEach(li => (li.hidden = false)); b.remove();
   });
@@ -816,7 +961,12 @@ $('#settingsBtn').onclick = async () => {
   try { const e = await navigator.storage.estimate(); est = mb(e.usage || 0); } catch {}
   const inst = LS.get('installedMeta', null);
   sh.innerHTML = `<div class="panel"><div class="grab"></div>
-    <div class="sec-title" style="margin-top:0">Offline-Daten</div>
+    <div class="sec-title" style="margin-top:0">Persönlich</div>
+    <div class="card">
+      <div class="row"><span>Vorname</span><input id="nm" type="text" placeholder="optional" value="${esc(LS.get('name', ''))}" autocomplete="given-name"></div>
+      <div class="tiny" style="padding-top:8px">Nur für die Begrüßung. Bleibt auf diesem iPhone.</div>
+    </div>
+    <div class="sec-title">Offline-Daten</div>
     <div class="card">
       <div class="row"><span>Status</span><span>${inst ? `<span class="ok">Offline bereit</span>` : 'Nur online'}</span></div>
       <div class="row"><span>Datenstand</span><span class="muted">${esc((inst || META)?.built || '–')}</span></div>
@@ -827,18 +977,244 @@ $('#settingsBtn').onclick = async () => {
     <div class="sec-title">Aussprache</div>
     <div class="card"><div class="row"><span>Tempo</span><input id="rate" type="range" min="0.6" max="1.2" step="0.05" value="${LS.get('rate', 0.92)}"></div>
     <div class="tiny">Best voice: iPhone Settings → Accessibility → Spoken Content → Voices → German → download a „Premium“ voice (e.g. Anna).</div></div>
-    <div class="sec-title">Verlauf</div>
-    <div class="card"><div class="row"><span>Verlauf löschen</span><button class="btn secondary" id="clrh">Löschen</button></div></div>
     <div class="sec-title">Quellen</div>
-    <div class="card small muted">Wiktionary (CC BY-SA) via kaikki.org · Ding/BEOLINGUS, TU Chemnitz (GPL) · Tatoeba (CC BY 2.0 FR). Data is rebuilt monthly.</div>
-    <button class="btn" style="width:100%;margin-top:8px" id="closeSheet">Fertig</button></div>`;
+    <div class="card small muted">Wiktionary (CC BY-SA) via kaikki.org · Ding/BEOLINGUS, TU Chemnitz (GPL) · Tatoeba (CC BY 2.0 FR). Data is rebuilt monthly. Your words and progress are stored only on this device.</div>
+    <button class="btn wide" style="margin-top:8px" id="closeSheet">Fertig</button></div>`;
   sh.hidden = false;
-  sh.onclick = ev => { if (ev.target === sh) sh.hidden = true; };
-  $('#closeSheet').onclick = () => (sh.hidden = true);
+  const close = () => { sh.hidden = true; if (view.dataset.mode === 'home') showHome(); };
+  sh.onclick = ev => { if (ev.target === sh) close(); };
+  $('#closeSheet').onclick = close;
+  $('#nm').oninput = ev => LS.set('name', ev.target.value.slice(0, 30));
   $('#rate').oninput = ev => LS.set('rate', +ev.target.value);
-  $('#clrh').onclick = () => { LS.set('history', []); toast('Verlauf gelöscht'); };
-  $('#redl').onclick = () => { sh.hidden = true; LS.set('installedMeta', null); location.hash = ''; qInput.value = ''; loadMeta().then(showHome); };
+  $('#redl').onclick = () => { sh.hidden = true; LS.set('installedMeta', null); location.hash = ''; clearSearch(); loadMeta().then(showHome); };
 };
+
+/* ------------------------------------------------------------ Lernen tab */
+const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+function weekHtml() {
+  const d0 = today(), a = acts(), days = [];
+  for (let i = 6; i >= 0; i--) { const d = d0 - i, x = a[d] || {}; days.push({ d, v: (x.rev || 0) + (x.quiz || 0), look: x.look || 0 }); }
+  const max = Math.max(goal(), ...days.map(x => x.v), 1);
+  const sum = days.reduce((s, x) => s + x.v, 0), looks = days.reduce((s, x) => s + x.look, 0);
+  return `<div class="week">${days.map((x, i) => `<div class="col ${i === 6 ? 'today' : ''}"><div class="bar" style="height:${Math.max(4, Math.round(x.v / max * 100))}%;animation-delay:${i * 40}ms" title="${x.v}"></div><span>${WD[new Date(x.d * 864e5).getUTCDay()]}</span></div>`).join('')}</div>
+    <div class="tiny" style="margin-top:10px">${sum} Lernschritte und ${looks} Nachschläge in den letzten 7 Tagen</div>`;
+}
+function showLernen() {
+  window.scrollTo(0, 0);
+  const d = deck(), t = today();
+  const due = d.filter(c => c.due <= t).length, learning = d.filter(c => c.box > 0 && c.box < 5).length, solid = d.filter(c => c.box >= 5).length;
+  const cdir = LS.get('cdir', 'de'), g = goal(), best = LS.get('artBest', 0);
+  const sub = due ? `${due} ${due === 1 ? 'Karte ist' : 'Karten sind'} heute dran.` : d.length ? 'Alles wiederholt – morgen geht’s weiter.' : 'Tippe bei Wörtern auf „Lernen“, um Karten zu sammeln.';
+  paint(`
+    <div class="tiles">
+      <div class="tile due"><b>${due}</b><span>fällig</span></div>
+      <div class="tile"><b>${learning + d.filter(c => c.box === 0).length}</b><span>im Lernen</span></div>
+      <div class="tile ok"><b>${solid}</b><span>gefestigt</span></div>
+    </div>
+    <div class="card">
+      <div class="mode-card"><div class="ico cards">${CARDS_ICO.replace(/18/g, '26')}</div>
+        <div class="txt"><b>Karteikarten</b><div class="tiny">${sub}</div></div></div>
+      <div class="seg">${[['de', 'DE → EN'], ['en', 'EN → DE'], ['mix', 'Gemischt']].map(([k, l]) => `<button data-set="cdir:${k}" class="${cdir === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="cta">${due ? `<button class="btn" data-rv="start">Wiederholen</button>` : ''}${d.length ? `<button class="btn ${due ? 'secondary' : ''}" data-rv="practice">${due ? 'Freies Üben' : 'Trotzdem üben'}</button>` : ''}</div>
+    </div>
+    <div class="card tap" style="cursor:pointer" onclick="location.hash='artikel'">
+      <div class="mode-card"><div class="ico art3"><span class="art m">der</span><br><span class="art f">die</span><br><span class="art n">das</span></div>
+        <div class="txt"><b>Artikel-Training</b><div class="tiny">10 Nomen pro Runde · ${window.ARTIKEL ? window.ARTIKEL.length : 0} Alltagswörter + deine eigenen${best ? ` · Bestwert ${best}/10` : ''}</div></div>
+        <svg viewBox="0 0 24 24" width="20" height="20" style="color:var(--ink3)"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    </div>
+    <div class="card"><div class="sec-title">Diese Woche</div>${weekHtml()}</div>
+    <div class="card"><div class="sec-title">Tagesziel</div>
+      <div class="goalpick">${[5, 10, 20, 30, 50].map(n => `<button data-set="goal:${n}" class="${g === n ? 'on' : ''}">${n}</button>`).join('')}</div>
+      <div class="tiny" style="margin-top:8px">Karten und Quizantworten pro Tag. Jeder Nachschlag hält deine Serie am Leben.</div></div>`, 'lernen');
+}
+
+/* ------------------------------------------------------------ flashcard review */
+let RV = null;
+function startReview(mode) {
+  const d = deck(), t = today();
+  const list = mode === 'practice' ? shuffle(d.slice()).slice(0, 15)
+    : d.filter(c => c.due <= t).sort((a, b) => a.due - b.due || a.box - b.box).slice(0, 50);
+  const cdir = LS.get('cdir', 'de');
+  RV = { q: list.map(cid), i: 0, flipped: false, n: [0, 0, 0], requeued: new Set(), done: false, mode,
+    rev: Object.fromEntries(list.map(c => [cid(c), c.ns === 'de' && (cdir === 'en' || (cdir === 'mix' && Math.random() < .5))])) };
+}
+function showReview() {
+  if (!RV || RV.done) startReview('due');
+  renderReview();
+}
+function cardFaces(c, reverse) {
+  const art = c.gen && ART[c.gen] ? ART[c.gen] : '';
+  const head = stripArt(c.h, c.gen);
+  const speakTxt = c.ns === 'de' ? sayDe((art ? art + ' ' : '') + head) : sayEn(c.h);
+  const lang = c.ns === 'de' ? 'de-DE' : 'en-GB';
+  let front, back;
+  if (c.ns === 'en') {
+    front = `<div class="src">English</div><div class="q">${esc(c.h)}</div><div class="hint">Bedeutung? Tippen zum Umdrehen</div>`;
+  } else if (reverse) {
+    front = `<div class="src">Auf Deutsch?</div><div class="q mean">${esc(c.m || '—')}</div><div class="hint">${art ? 'Mit Artikel! ' : ''}Tippen zum Umdrehen</div>`;
+  } else {
+    front = `<div class="src">Deutsch</div><div class="q">${esc(head)}</div><div class="hint">${art ? 'Artikel und Bedeutung? ' : 'Bedeutung? '}Tippen zum Umdrehen</div>`;
+  }
+  const ex = c.ex && c.ex[0] ? `<div class="ex" style="margin-top:14px"><div class="de">${esc(c.ex[0])}</div>${c.ex[1] ? `<div class="en">${esc(c.ex[1])}</div>` : ''}</div>` : '';
+  back = `<div style="display:flex;align-items:flex-start;gap:6px"><div class="a" style="flex:1">${art ? `<span class="art ${c.gen}">${art}</span> ` : ''}${esc(head)}</div>
+      <button class="icon-btn" data-speak="${esc(speakTxt)}" data-lang="${lang}">${SPK}</button></div>
+    <div class="m">${esc(c.m || '')}</div>${c.de ? `<div class="muted small" style="margin-top:6px">Deutsch: ${esc(c.de)}</div>` : ''}${ex}`;
+  return { front, back };
+}
+function renderReview() {
+  const r = RV, d = deck();
+  if (!r.q.length) {
+    paint(`<div class="card done-card"><div class="big">Alles erledigt</div><p class="muted">Heute ist keine Karte fällig.</p>
+      <div class="cta">${d.length ? `<button class="btn" data-rv="practice">Trotzdem üben</button>` : ''}<a class="btn secondary" href="#lernen">Zurück</a></div></div>`, 'review');
+    return;
+  }
+  if (r.i >= r.q.length) { r.done = true; return reviewDone(); }
+  const id = r.q[r.i], c = d.find(x => cid(x) === id);
+  if (!c) { r.i++; return renderReview(); }
+  const f = cardFaces(c, r.rev[id]);
+  r.flipped = false;
+  paint(`<div class="rv-top"><div class="progress"><div style="width:${(r.i / r.q.length * 100).toFixed(1)}%"></div></div><span class="count">${r.i + 1}/${r.q.length}</span></div>
+    <div class="flip" data-rv="flip"><div class="inner"><div class="face front">${f.front}</div><div class="face back">${f.back}</div></div></div>
+    <div class="rv-actions one" id="rva"><button class="btn wide" data-rv="flip">Aufdecken</button></div>`, 'review');
+}
+function reviewAction(a) {
+  const r = RV;
+  if (a === 'start') { startReview('due'); location.hash = 'review'; if (location.hash === '#review') renderReview(); return; }
+  if (a === 'practice') { startReview('practice'); if (location.hash !== '#review') location.hash = 'review'; else renderReview(); return; }
+  if (!r) return;
+  if (a === 'flip') {
+    r.flipped = !r.flipped;
+    $('.flip').classList.toggle('on', r.flipped);
+    const c = deck().find(x => cid(x) === r.q[r.i]);
+    if (r.flipped && c) $('#rva').outerHTML = `<div class="rv-actions" id="rva">
+      <button class="grade again" data-rv="g0">Nochmal<small>${nextLabel(c, 0)}</small></button>
+      <button class="grade hard" data-rv="g1">Schwer<small>${nextLabel(c, 1)}</small></button>
+      <button class="grade good" data-rv="g2">Gewusst<small>${nextLabel(c, 2)}</small></button></div>`;
+    return;
+  }
+  if (/^g[012]$/.test(a)) {
+    const g = +a[1], id = r.q[r.i], d = deck(), c = d.find(x => cid(x) === id);
+    if (c) { grade(c, g); saveDeck(d); logAct('rev'); }
+    r.n[g]++;
+    if (g === 0 && !r.requeued.has(id)) { r.q.push(id); r.requeued.add(id); }
+    r.i++; renderReview();
+  }
+}
+function reviewDone() {
+  const [a, h, g] = RV.n, st = streak(), done = learnedOn(today()), goalN = goal();
+  paint(`<div class="card done-card"><div class="big">${g >= a + h ? 'Stark gemacht!' : 'Geschafft!'}</div>
+    <div class="nums"><div><b style="color:var(--good)">${g}</b><span>gewusst</span></div><div><b style="color:var(--warm)">${h}</b><span>schwer</span></div><div><b style="color:var(--bad)">${a}</b><span>nochmal</span></div></div>
+    <div class="muted small">${FLAME.replace('class="flame"', 'class="flame" style="width:16px;height:16px;vertical-align:-3px"')} ${st} ${st === 1 ? 'Tag' : 'Tage'} in Folge · Tagesziel ${Math.min(done, goalN)}/${goalN}</div>
+    <div class="cta"><a class="btn" href="#lernen">Fertig</a><a class="btn secondary" href="#artikel">der · die · das</a></div></div>`, 'review');
+}
+
+/* ------------------------------------------------------------ article trainer */
+let AQ = null;
+function artPool() {
+  const own = deck().filter(c => c.ns === 'de' && /^[mfn]$/.test(c.gen)).map(c => [stripArt(c.h, c.gen), c.gen, '', c.m, '']);
+  const base = (window.ARTIKEL || []).filter(x => !own.some(o => o[0] === x[0]));
+  return [...base, ...own];
+}
+function startArt() { AQ = { items: shuffle(artPool()).slice(0, 10), i: 0, score: 0, wrong: [], answered: null, run: 0, bestRun: 0 }; }
+function showArtikel() { if (!AQ || AQ.i >= AQ.items.length) startArt(); renderArt(); }
+function renderArt(anim = true) {
+  const q = AQ;
+  if (q.i >= q.items.length) return artDone();
+  const [w, g, pl, mean, note] = q.items[q.i], ans = q.answered, ok = ans === g;
+  const info = ans ? `${pl ? (pl === '—' ? 'kein Plural' : `Plural: die ${esc(pl)}`) + ' · ' : ''}${esc(mean || '')}${note ? `<div class="note">${esc(note)}</div>` : ''}` : '&nbsp;';
+  const html = `<div class="rv-top"><div class="progress"><div style="width:${(q.i / q.items.length * 100).toFixed(1)}%"></div></div><span class="count">${q.score} ✓</span></div>
+    <div class="card qz-word ${ans && !ok ? 'wrong' : ''}"><div class="w">${ans ? `<span class="art ${g}">${ART[g]}</span> ` : ''}${esc(w)}</div><div class="info">${info}</div></div>
+    <div class="qz-btns">${['m', 'f', 'n'].map(x => `<button data-g="${x}" class="${ans && x === g ? 'right' : ''} ${ans === x && !ok ? 'picked-wrong' : ''}" ${ans ? 'disabled' : ''}>${ART[x]}</button>`).join('')}</div>
+    ${ans && !ok ? `<div class="qz-next"><button class="btn wide" data-art="next">Weiter</button></div>` : ''}`;
+  if (anim) paint(html, 'artikel'); else { view.innerHTML = html; view.dataset.mode = 'artikel'; }
+}
+function artAnswer(g) {
+  const q = AQ, it = q.items[q.i];
+  q.answered = g; logAct('quiz');
+  if (g === it[1]) { q.score++; q.run++; q.bestRun = Math.max(q.bestRun, q.run); renderArt(false); speak(ART[it[1]] + ' ' + it[0]); setTimeout(() => { if (location.hash === '#artikel' && AQ === q && q.answered === g) artAction('next'); }, 850); }
+  else { q.run = 0; q.wrong.push(it); renderArt(false); }
+}
+function artAction(a) {
+  const q = AQ;
+  if (a === 'next') { if (!q || q.answered === null) return; q.i++; q.answered = null; renderArt(); }
+  else if (a === 'again') { startArt(); renderArt(); }
+  else if (a === 'learn') {
+    let n = 0;
+    for (const [w, g, , mean] of q.wrong) { const item = { ns: 'de', key: fold(w), h: w, gen: g, m: mean || '', src: 'artikel' }; if (!inDeck('de', item.key)) { toggleCard(item); n++; } }
+    toast(n ? `${n} ${n === 1 ? 'Karte' : 'Karten'} hinzugefügt` : 'Schon alle im Wortschatz');
+    const b = view.querySelector('[data-art="learn"]'); if (b) b.remove();
+  }
+}
+function artDone() {
+  const q = AQ, best = Math.max(LS.get('artBest', 0), q.score); LS.set('artBest', best);
+  const msg = q.score === 10 ? 'Perfekt!' : q.score >= 8 ? 'Sehr gut!' : q.score >= 5 ? 'Gut dabei!' : 'Weiter üben!';
+  paint(`<div class="card done-card"><div class="big">${msg}</div>
+    <div class="nums"><div><b>${q.score}/10</b><span>richtig</span></div><div><b>${q.bestRun}</b><span>beste Serie</span></div><div><b>${best}/10</b><span>Bestwert</span></div></div>
+    ${q.wrong.length ? `<div class="chips" style="justify-content:center;margin-bottom:12px">${q.wrong.map(([w, g]) => `<span class="chip"><span class="art ${g}">${ART[g]}</span>${esc(w)}</span>`).join('')}</div>
+      <button class="pill" data-art="learn">${CARDS_ICO}Fehler als Lernkarten</button>` : ''}
+    <div class="cta"><button class="btn" data-art="again">Neue Runde</button><a class="btn secondary" href="#lernen">Fertig</a></div></div>`, 'artikel');
+}
+
+/* ------------------------------------------------------------ Wortschatz tab */
+function wsCard(c) {
+  const art = c.gen && ART[c.gen] ? `<span class="art ${c.gen}">${ART[c.gen]}</span>` : '';
+  const pre = c.ns === 'en' ? '<span class="tiny">EN&nbsp;</span>' : '';
+  const inner = `<div class="w">${pre}${art}${esc(stripArt(c.h, c.gen))}${dots(c)}</div>${c.m ? `<div class="g">${esc(c.m)}</div>` : ''}`;
+  const cls = `res ${c.gen ? 'g-' + c.gen : ''}`;
+  return c.k ? `<a class="${cls}" href="#" data-open="${esc(c.k)}">${inner}</a>` : `<a class="${cls}" href="${link(c.ns, c.key)}">${inner}</a>`;
+}
+function showWortschatz() {
+  window.scrollTo(0, 0);
+  const seg = LS.get('wsSeg', 'deck'), filt = LS.get('wsFilter', 'all');
+  const d = deck(), h = history_();
+  let html = `<div class="seg" style="margin:4px 0 14px">${[['deck', `Lernkarten (${d.length})`], ['hist', `Verlauf (${h.length})`]].map(([k, l]) => `<button data-set="wsSeg:${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  if (seg === 'deck') {
+    const list = d.filter(c => filt === 'all' || c.ns === filt);
+    html += `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+      <div class="goalpick">${[['all', 'Alle'], ['de', 'Deutsch'], ['en', 'English']].map(([k, l]) => `<button data-set="wsFilter:${k}" class="${filt === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${d.length ? `<button class="pill" style="margin-left:auto" data-ws="share"><svg viewBox="0 0 24 24"><path d="M12 15V3.5M7.5 8L12 3.5 16.5 8M6 11.5v8h12v-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Teilen</button>` : ''}</div>`;
+    html += list.length ? `<div class="card results">${list.map(wsCard).join('')}</div>
+      <div class="tiny" style="text-align:center">Punkte zeigen, wie gut ein Wort sitzt. Ab fünf gilt es als gefestigt.</div>`
+      : `<div class="empty">Noch keine Lernkarten.<br><span class="tiny">Tippe bei einem Wort oder beim Wort des Tages auf „Lernen“.</span></div>`;
+  } else {
+    html += h.length ? `<div class="card results">${h.map(resItem).join('')}</div><div style="text-align:center"><button class="btn ghost" data-ws="clearhist">Verlauf löschen</button></div>`
+      : `<div class="empty">Noch nichts nachgeschlagen.</div>`;
+  }
+  paint(html, 'wortschatz');
+}
+async function wsAction(a) {
+  if (a === 'clearhist') { LS.set('history', []); toast('Verlauf gelöscht'); showWortschatz(); return; }
+  if (a === 'share') {
+    const text = deck().map(c => `${c.ns === 'de' && c.gen && ART[c.gen] ? ART[c.gen] + ' ' : ''}${stripArt(c.h, c.gen)}\t${c.m || ''}`).join('\n');
+    try {
+      if (navigator.share) await navigator.share({ title: 'Mein Wortschatz', text });
+      else { await navigator.clipboard.writeText(text); toast('Liste kopiert'); }
+    } catch (err) { if (err && err.name !== 'AbortError') { try { await navigator.clipboard.writeText(text); toast('Liste kopiert'); } catch {} } }
+  }
+}
+
+/* ------------------------------------------------------------ swipe from the left edge to go back */
+(function edgeSwipe() {
+  let sx = 0, sy = 0, dx = 0, active = false;
+  document.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    if (t.clientX < 26 && !$('#back').hidden) { sx = t.clientX; sy = t.clientY; dx = 0; active = true; view.classList.add('dragging'); }
+  }, { passive: true });
+  document.addEventListener('touchmove', e => {
+    if (!active) return;
+    const t = e.touches[0]; dx = t.clientX - sx;
+    if (Math.abs(t.clientY - sy) > 50 && dx < 40) { active = false; view.classList.remove('dragging'); view.style.transform = view.style.opacity = ''; return; }
+    if (dx > 0) { view.style.transform = `translateX(${dx}px)`; view.style.opacity = String(1 - Math.min(dx / 700, .35)); }
+  }, { passive: true });
+  document.addEventListener('touchend', () => {
+    if (!active) return;
+    active = false; view.classList.remove('dragging'); view.classList.add('back-anim');
+    if (dx > 90) {
+      view.style.transform = 'translateX(60%)'; view.style.opacity = '0';
+      setTimeout(() => { view.classList.remove('back-anim'); view.style.transform = view.style.opacity = ''; $('#back').click(); }, 180);
+    } else { view.style.transform = view.style.opacity = ''; setTimeout(() => view.classList.remove('back-anim'), 240); }
+  });
+})();
 
 /* ------------------------------------------------------------ start */
 (async function start() {
