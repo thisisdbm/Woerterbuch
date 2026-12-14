@@ -1,5 +1,5 @@
 /* Wörterbuch service worker: app shell offline; dictionary data is cached by the page (wb-data-*). */
-const SHELL = 'wb-shell-v5';
+const SHELL = 'wb-shell-v6';
 const FILES = ['./', 'index.html', 'wotd.js', 'app.js', 'styles.css', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 // body font (Crimson Text, SIL OFL) from jsDelivr — kept in its own cache so app updates don't re-download it

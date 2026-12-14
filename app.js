@@ -175,8 +175,8 @@ function dingGender(variant) {
   const m = variant.match(/\{(m|f|n|pl)\}/); return m ? m[1] : '';
 }
 // German text with every word tappable
-function tokens(text) {
-  return esc(text).replace(/[A-Za-zÄÖÜäöüßẞ]+(?:-[A-Za-zÄÖÜäöüß]+)*/g, w => `<span class="tok" data-w="${w}">${w}</span>`);
+function tokens(text, hi) {
+  return esc(text).replace(/[A-Za-zÄÖÜäöüßẞ]+(?:-[A-Za-zÄÖÜäöüß]+)*/g, w => `<span class="tok${hi && hi.has(fold(w)) ? ' hl' : ''}" data-w="${w}">${w}</span>`);
 }
 function link(ns, key) { return `#${ns}/${encodeURIComponent(key)}`; }
 
@@ -861,7 +861,13 @@ async function showDe(key) {
       }
     }
   }
-  let firstHead = null;
+  // the word and all its forms, highlighted in example sentences
+  const STOP_HL = new Set(['der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'ich', 'du', 'er', 'sie', 'es', 'wir', 'ihr', 'man', 'sich', 'zu', 'nicht',
+    'haben', 'hat', 'habe', 'hast', 'habt', 'hatte', 'sein', 'ist', 'bin', 'bist', 'sind', 'seid', 'war', 'waren', 'werden', 'wird', 'werde', 'wirst', 'wurde']);
+  const hi = new Set([key]);
+  const addHi = t => String(t).split(/[\s,]+/).forEach(x => { const k = fold(x); if (k && !STOP_HL.has(k)) hi.add(k); });
+  for (const c of sorted) { addHi(c.h); for (const w of c.w || []) for (const f of w.f || []) addHi(f[0]); }
+  let firstHead = null, exSlot = false;
   for (const c of sorted) {
     const ws = c.w || [];
     let gen = '';
@@ -897,10 +903,11 @@ async function showDe(key) {
       html += sec('mean', 'Bedeutungen', ws.map(w => `<div class="sub"><div class="posh">${esc(posName(w.p))}</div>
         ${w.head && w.head !== c.h ? `<div class="headline">${esc(w.head)}</div>` : ''}
         <ol class="senses">${w.s.map(sn => `<li>${sn.t ? `<span class="tags">${esc(sn.t.join(' · '))}</span>` : ''}${esc(sn.g)}
-          ${(sn.x || []).map(x => `<div class="ex"><div class="de">${tokens(x[0])} ${sayBtn(x[0])}</div>${x[1] ? `<div class="en">${esc(x[1])}</div>` : ''}</div>`).join('')}
+          ${(sn.x || []).map(x => `<div class="ex"><div class="de">${tokens(x[0], hi)} ${sayBtn(x[0])}</div>${x[1] ? `<div class="en">${esc(x[1])}</div>` : ''}</div>`).join('')}
           ${sn.syn ? `<div class="syn-line"><span class="sc">ähnlich</span> ${sn.syn.map(y => `<a href="${link('de', fold(y))}">${esc(y)}</a>`).join(', ')}</div>` : ''}</li>`).join('')}</ol></div>`).join(''),
         learnSecBtn(learnItem));
     }
+    if (!exSlot) { html += '\u0001'; exSlot = true; }   // example sentences go right after the first meanings
     // conjugation / declension
     for (const w of ws) {
       w._word = c.h;
@@ -929,16 +936,29 @@ async function showDe(key) {
   if (formsD.length && !sorted.some(c => (c.w || []).some(w => w.f?.length))) {
     html += sec('web', 'Formen & Zusammensetzungen', listMore(formsD.slice(0, 30).map(([d, en]) => `<div class="de">${dingText(d)}</div><div class="en">${dingText(en)}</div>`), 8));
   }
-  const realSents = [...sents.map(x => [x[0], x[1], 'd']), ...(e.x || []).map(x => [x[0], x[1], 't'])];
-  if (realSents.length) {
-    html += sec('ex', 'Beispielsätze', listMore(realSents.map(([d, en]) =>
-      `<button class="icon-btn sp" data-speak="${esc(cleanDing(d) || d)}" aria-label="Anhören">${SPK}</button><div class="de">${tokens(d.replace(/\[[^\]]*\]|\{[^}]*\}/g, '').trim())}</div><div class="en">${dingText(en)}</div>`), 8, 'it')
-      + `<div class="tiny" style="margin-top:12px">Tippe auf ein Wort, um es nachzuschlagen.</div>`);
-  }
+  // example sentences: Tatoeba first, then this word's own Ding sentences, then sentences found elsewhere (Wiktionary, Ding, subtitles)
+  const xs = e.x || [], seenX = new Set(), realSents = [];
+  const pushX = (d, en, src) => { d = String(d).replace(/\[[^\]]*\]|\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim(); const k = fold(d); if (d && !seenX.has(k)) { seenX.add(k); realSents.push([d, en || '', src || '']); } };
+  xs.filter(x => !x[2]).forEach(x => pushX(x[0], x[1], 't'));
+  sents.forEach(x => /[.!?…“"»]\s*$/.test(x[0].replace(/\[[^\]]*\]|\{[^}]*\}/g, '').trim()) ? pushX(x[0], x[1], 'd') : phrases.push(x));   // phrases without a full stop go to Wendungen
+  xs.filter(x => x[2]).forEach(x => pushX(x[0], x[1], x[2]));
+  // sentences that actually contain the word come first
+  const hasHi = d => (d.match(/[A-Za-zÄÖÜäöüßẞ]+(?:-[A-Za-zÄÖÜäöüß]+)*/g) || []).some(w => hi.has(fold(w))) ? 1 : 0;
+  realSents.sort((a, b) => hasHi(b[0]) - hasHi(a[0]));
+  const h0 = sorted[0]?.h || key;
+  const exHtml = realSents.length
+    ? sec('ex', 'Beispielsätze', listMore(realSents.map(([d, en, src]) =>
+        `<button class="icon-btn sp" data-speak="${esc(cleanDing(d) || d)}" aria-label="Anhören">${SPK}</button><div class="de">${tokens(d, hi)}</div>${en ? `<div class="en">${dingText(en)}${src === 's' ? '<span class="xsrc">Film</span>' : ''}</div>` : ''}`), 5, 'it')
+        + `<div class="tiny" style="margin-top:12px">Tippe auf ein Wort, um es nachzuschlagen.</div>`)
+    : sec('ex', 'Beispielsätze', `<div class="small muted">Für dieses Wort sind offline noch keine Beispielsätze gespeichert. Echte Sätze online:</div>
+        <div class="links" style="margin-top:12px">
+          <a href="https://www.linguee.de/deutsch-englisch/search?query=${encodeURIComponent(h0)}" target="_blank" rel="noopener">Linguee</a>
+          <a href="https://tatoeba.org/de/sentences/search?from=deu&to=eng&query=${encodeURIComponent(h0)}" target="_blank" rel="noopener">Tatoeba</a>
+          <a href="https://www.dwds.de/r/?corpus=kern&q=${encodeURIComponent(h0)}" target="_blank" rel="noopener">DWDS-Korpus</a></div>`);
+  html = html.includes('\u0001') ? html.replace('\u0001', exHtml) : html + exHtml;
   if (phrases.length) {
     html += sec('ph', 'Wendungen', listMore(phrases.map(([d, en]) => `<div class="de">${dingText(d)}</div><div class="en">${dingText(en)}</div>`), 10));
   }
-  const h0 = sorted[0]?.h || key;
   html += sec('web', 'Online nachschlagen', `<div class="links">
     <a href="https://www.dwds.de/wb/${encodeURIComponent(h0)}" target="_blank" rel="noopener">DWDS</a>
     <a href="https://www.duden.de/suchen/dudenonline/${encodeURIComponent(h0)}" target="_blank" rel="noopener">Duden</a>
@@ -1040,7 +1060,7 @@ $('#settingsBtn').onclick = async () => {
     <div class="card"><div class="row"><span>Tempo</span><input id="rate" type="range" min="0.6" max="1.2" step="0.05" value="${LS.get('rate', 0.92)}"></div>
     <div class="tiny">Best voice: iPhone Settings → Accessibility → Spoken Content → Voices → German → download a „Premium“ voice (e.g. Anna).</div></div>
     <div class="sec-title">Quellen</div>
-    <div class="card small muted">Wiktionary (CC BY-SA) via kaikki.org · Ding/BEOLINGUS, TU Chemnitz (GPL) · Tatoeba (CC BY 2.0 FR). Data is rebuilt monthly. Your words and progress are stored only on this device.</div>
+    <div class="card small muted">Wiktionary (CC BY-SA) via kaikki.org · Ding/BEOLINGUS, TU Chemnitz (GPL) · Tatoeba (CC BY 2.0 FR) · Filmuntertitel: OpenSubtitles 2018 via OPUS. Data is rebuilt monthly. Your words and progress are stored only on this device.</div>
     <button class="btn wide" style="margin-top:8px" id="closeSheet">Fertig</button></div>`;
   sh.hidden = false;
   const close = () => { sh.hidden = true; if (view.dataset.mode === 'home') showHome(); };

@@ -421,3 +421,6 @@ body.focus #toast { bottom: calc(30px + env(safe-area-inset-bottom)); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+.tok.hl { font-weight: 600; }
+.xsrc { font-family: var(--ui); font-size: 10.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--ink3); margin-left: 8px; vertical-align: 1px; }
+.k-ex .links a { background: var(--p); color: var(--t); }
