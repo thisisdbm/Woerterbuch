@@ -32,6 +32,22 @@ else
   echo "Wiktionary download failed"
 fi
 
+echo "== German Wiktionary via kaikki.org (German definitions in German; ~300 MB compressed, keeps German entries only)"
+if curl -fL --retry 5 --retry-delay 10 -C - -o dewikt.jsonl.gz https://kaikki.org/dewiktionary/raw-wiktextract-data.jsonl.gz; then
+  DEC="gzip -dc"; command -v pigz >/dev/null && DEC="pigz -dc"
+  $DEC dewikt.jsonl.gz | LC_ALL=C grep -E '"lang_code": ?"de"' > dewikt-de.jsonl
+  rm -f dewikt.jsonl.gz
+  ls -la dewikt-de.jsonl
+else
+  echo "German Wiktionary download failed"; rm -f dewikt.jsonl.gz
+fi
+
+echo "== Open English WordNet 2025 (English definitions, synonyms, derived words)"
+curl -fL --retry 3 --retry-delay 10 -o wordnet.xml.gz https://en-word.net/static/english-wordnet-2025.xml.gz \
+  || curl -fL --retry 3 --retry-delay 10 -o wordnet.xml.gz https://github.com/globalwordnet/english-wordnet/releases/download/2025-edition/english-wordnet-2025.xml.gz \
+  || { echo "WordNet download failed"; rm -f wordnet.xml.gz; }
+ls -la wordnet.xml.gz 2>/dev/null
+
 echo "== OpenSubtitles 2018 DE-EN via OPUS (everyday example sentences; about 1 GB, unpacked to src/subs)"
 mkdir -p subs
 if curl -fL --retry 3 --retry-delay 10 --max-time 2400 -o subs.zip https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2018/moses/de-en.txt.zip; then

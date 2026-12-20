@@ -73,8 +73,9 @@ def shard_char(c):
     return c if "a" <= c <= "z" else "_"
 
 
-def pad(key):
-    return "".join(shard_char(c) for c in (key + "___")[:3])
+def pad(key, n=4):
+    """Shard prefix of n characters (a-z, anything else '_'). MUST match padN() in app.js."""
+    return "".join(shard_char(c) for c in (key + "____")[:n])
 
 
 ANNOT = re.compile(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>|/[A-Z][^/]*/")
@@ -127,6 +128,7 @@ class Store:
         self.ns = {"de": {}, "en": {}}
         self.ding_lines = []
         self.tagsets = {}
+        self.en_forms = defaultdict(set)
 
     def tagset(self, tags):
         if tags not in self.tagsets:
@@ -314,6 +316,35 @@ SEP_PARTICLES = {"ab", "an", "auf", "aus", "bei", "ein", "fest", "fort", "her", 
                  "wieder", "heraus", "herein", "hinaus", "vorbei", "weiter", "kennen", "statt", "teil"}
 
 
+def add_en_senses(obj, st, k):
+    """English definitions from English Wiktionary (used only where WordNet has nothing)."""
+    out = []
+    for s in obj.get("senses") or []:
+        if s.get("form_of") or s.get("alt_of"):
+            continue
+        gl = s.get("glosses") or []
+        if not gl:
+            continue
+        sense = {"g": gl[-1][:300]}
+        tags = [t for t in (s.get("tags") or []) if t not in JUNK_TAGS and t not in ("form-of", "alt-of")]
+        if tags:
+            sense["t"] = tags[:4]
+        for ex in s.get("examples") or []:
+            t = (ex.get("text") or "").strip()
+            if 8 <= len(t) <= 200:
+                sense["x"] = [t]
+                break
+        out.append(sense)
+        if len(out) >= 8:
+            break
+    if out:
+        e = st.en(k)
+        lst = e.setdefault("_wk", [])
+        if len(lst) < 4:
+            lst.append({"p": obj.get("pos") or "", "s": out})
+        e.setdefault("h", obj.get("word"))
+
+
 def add_en_translations(obj, st):
     word = (obj.get("word") or "").strip()
     if not word or len(word) > 50:
@@ -322,6 +353,7 @@ def add_en_translations(obj, st):
     k = en_key(word)
     if not k:
         return 0
+    add_en_senses(obj, st, k)
     for tr in obj.get("translations") or []:
         code = tr.get("lang_code") or tr.get("code")
         if code != "de":
@@ -366,6 +398,264 @@ def reverse_glosses(st):
                             en.setdefault("h", part)
                             n += 1
     print(f"  reverse glosses: {n} EN->DE links", flush=True)
+
+
+# ---------------------------------------------------------------- German Wiktionary (de.wiktionary via kaikki)
+# German definitions written in German, with examples, synonyms (=), opposites (≠), English equivalents per sense,
+# derived words, idioms, German etymology, IPA; also many extra headwords and inflected forms.
+
+DW_REF = re.compile(r"\[\d+\]|\[Quellen fehlen\]|''+|\{\{[^}]*\}\}")
+DW_FORM_LEMMA = re.compile(r"\b(?:des|der|von)\s+(?:Verbs|Substantivs|Adjektivs|Pronomens|Numerales|Artikels|Adverbs|Partizips)\s+[„\"»]?([A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß-]*)")
+DW_SKIP_POS = {"name"}
+DW_ART = re.compile(r"^(der|die|das|des|dem|den|ein|eine|eines|einem|einen|einer)\s+", re.I)
+DW_TAG = {"participle-2": ["participle", "past"], "participle-1": ["participle", "present"]}
+
+
+def dw_clean(s, n):
+    s = DW_REF.sub("", s or "")
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+([,.;:!?])", r"\1", s)
+    return s if len(s) <= n else s[:n - 1].rsplit(" ", 1)[0] + "…"
+
+
+def sense_targets(idx):
+    """'1' / '1, 2' / '1–3' / '1a' -> ['1', '2', ...]"""
+    if not idx:
+        return []
+    idx = str(idx)
+    out = []
+    for a, b in re.findall(r"(\d+)\s*[–-]\s*(\d+)", idx):
+        out += [str(i) for i in range(int(a), min(int(b), 30) + 1)]
+    out += re.findall(r"\d+[a-z]?", idx)
+    return list(dict.fromkeys(out))
+
+
+def pron_tags(pronouns):
+    p = set(x.lower() for x in pronouns or [])
+    if "ich" in p: return ["first-person", "singular"]
+    if "du" in p: return ["second-person", "singular"]
+    if "er" in p or "es" in p: return ["third-person", "singular"]
+    if "wir" in p: return ["first-person", "plural"]
+    if "ihr" in p: return ["second-person", "plural"]
+    if "sie" in p: return ["third-person", "plural"]
+    return []
+
+
+def load_dewikt(path, st, forms_index):
+    n_ent = n_form = n_new = 0
+    t0 = time.time()
+    de = st.ns["de"]
+    with openf(path) as f:
+        for line in f:
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            if obj.get("lang_code") != "de":
+                continue
+            word = (obj.get("word") or "").strip()
+            if not word or len(word) > 60 or word.startswith("-") and len(word) < 3:
+                continue
+            pos = obj.get("pos") or ""
+            is_form = "Form" in (obj.get("pos_title") or "") or "form-of" in (obj.get("tags") or [])
+            defs = []
+            for i, s in enumerate(obj.get("senses") or []):
+                fo = s.get("form_of") or []
+                gl = [g for g in (s.get("glosses") or []) if g]
+                if fo or is_form:
+                    lw = [x.get("word") for x in fo if x.get("word")]
+                    if not lw:
+                        for g in gl:
+                            lw += DW_FORM_LEMMA.findall(g)
+                    for x in lw:
+                        if x != word:
+                            forms_index[fold(word)].add(x)
+                    continue
+                if not gl:
+                    continue
+                g = dw_clean("; ".join(gl), 320)
+                if not g:
+                    continue
+                sense = {"g": g, "i": str(s.get("sense_index") or i + 1)}
+                tags = (s.get("raw_tags") or []) + [t for t in (s.get("tags") or []) if t not in JUNK_TAGS]
+                if tags:
+                    sense["t"] = list(dict.fromkeys(tags))[:4]
+                exs = []
+                for ex in s.get("examples") or []:
+                    t = dw_clean(ex.get("text"), 240)
+                    if 12 <= len(t) <= 220 and t not in exs:
+                        exs.append(t)
+                    if len(exs) >= (2 if len(defs) < 5 else 1):
+                        break
+                if exs:
+                    sense["x"] = exs
+                defs.append(sense)
+                if len(defs) >= 10:
+                    break
+            if is_form:
+                n_form += 1
+                continue
+            # inflected forms -> search index (and tables where English Wiktionary has none)
+            key = fold(word)
+            card_has_forms = any(w.get("f") for c in de.get(key, {}).get("c", {}).values() for w in c.get("w", []))
+            fl, seen = [], set()
+            for fm in obj.get("forms") or []:
+                form = (fm.get("form") or "").strip()
+                form = DW_ART.sub("", form)
+                if not form or len(form) > 60 or form in ("-", "—", "–"):
+                    continue
+                tags = [DW_TAG.get(t, t) for t in (fm.get("tags") or []) if t not in JUNK_TAGS] + pron_tags(fm.get("pronouns"))
+                tags = [x for t in tags for x in (t if isinstance(t, list) else [t])]
+                if fold(form) in ARTICLES or "article" in tags:
+                    continue
+                if form != word and "auxiliary" not in tags:
+                    fk = fold(form)
+                    if fk != key:
+                        forms_index[fk].add(word)
+                if not card_has_forms and pos != "name":
+                    tk = " ".join(sorted(set(tags)))
+                    if (form, tk) not in seen:
+                        seen.add((form, tk))
+                        fl.append([form, st.tagset(tk)])
+            if not defs or pos in DW_SKIP_POS:
+                continue
+            idx = {s["i"]: s for s in defs}
+
+            def attach(lst, field, cap, want_en=False):
+                for x in obj.get(lst) or []:
+                    if want_en and (x.get("lang_code") or x.get("code")) != "en":
+                        continue
+                    w = (x.get("word") or "").strip()
+                    if not w or len(w) > 50:
+                        continue
+                    tg = sense_targets(x.get("sense_index")) or [defs[0]["i"]]
+                    for t in tg:
+                        s = idx.get(t) or idx.get(re.sub(r"[a-z]$", "", t))
+                        if s is None:
+                            continue
+                        L = s.setdefault(field, [])
+                        if w not in L and len(L) < cap:
+                            L.append(w)
+            attach("synonyms", "syn", 6)
+            attach("antonyms", "ant", 4)
+            attach("translations", "en", 4, want_en=True)
+            for s in defs:
+                s.pop("i", None)
+            ent = {"p": pos, "s": defs}
+            for t in obj.get("tags") or []:
+                if t in GENDER:
+                    ent["gen"] = ent.get("gen", "") + GENDER[t]
+            for snd in obj.get("sounds") or []:
+                if snd.get("ipa"):
+                    ent["ipa"] = snd["ipa"]
+                    break
+            der = words_of(obj.get("derived"), 24)
+            if der:
+                ent["der"] = der
+            rw = words_of(obj.get("expressions"), 8)
+            if rw:
+                ent["rw"] = rw
+            ety = " ".join(obj.get("etymology_texts") or ([obj["etymology_text"]] if obj.get("etymology_text") else []))
+            if ety:
+                ent["ety"] = dw_clean(ety, 420)
+            if fl:
+                ent["f"] = fl[:300]
+            if key not in de:
+                n_new += 1
+            card = st.de_card(key, word)
+            card.setdefault("v", []).append(ent)
+            n_ent += 1
+            # English -> German links from the per-sense translations
+            for s in defs:
+                for w in s.get("en", [])[:2]:
+                    ek = en_key(w)
+                    if ek and len(ek) <= 50:
+                        en = st.en(ek)
+                        lst = en.setdefault("rg", [])
+                        if len(lst) < 30 and not any(x[0] == word for x in lst):
+                            lst.append([word, pos, ent.get("gen", "")])
+                            en.setdefault("h", w)
+    print(f"  de.wiktionary: {n_ent} German entries with definitions ({n_new} new headwords), "
+          f"{n_form} form pages ({time.time()-t0:.0f}s)", flush=True)
+
+
+# ---------------------------------------------------------------- Open English WordNet
+# English definitions, examples, synonyms and derived words (like the classic WordNet dictionary view).
+
+WN_POS = {"n": "noun", "v": "verb", "a": "adjective", "s": "adjective", "r": "adverb"}
+
+
+def load_wordnet(path, st):
+    import xml.etree.ElementTree as ET
+    t0 = time.time()
+    entries, sense_entry, synsets, members = {}, {}, {}, defaultdict(list)
+    opener = gzip.open(path, "rb") if path.endswith(".gz") else open(path, "rb")
+    with opener as fh:
+        for ev, el in ET.iterparse(fh, events=("end",)):
+            tag = el.tag.rsplit("}", 1)[-1]
+            if tag == "LexicalEntry":
+                lem = el.find("Lemma")
+                if lem is None:
+                    el.clear(); continue
+                eid = el.get("id")
+                pron = lem.find("Pronunciation")
+                ent = {"w": lem.get("writtenForm") or "", "p": WN_POS.get(lem.get("partOfSpeech"), "other"),
+                       "ipa": (pron.text or "").strip() if pron is not None else "",
+                       "forms": [f.get("writtenForm") for f in el.findall("Form") if f.get("writtenForm")], "senses": []}
+                for s in el.findall("Sense"):
+                    sid, syn = s.get("id"), s.get("synset")
+                    der = [r.get("target") for r in s.findall("SenseRelation") if r.get("relType") in ("derivation", "pertainym")]
+                    ent["senses"].append((syn, der))
+                    sense_entry[sid] = eid
+                    members[syn].append(eid)
+                entries[eid] = ent
+                el.clear()
+            elif tag == "Synset":
+                d = el.find("Definition")
+                exs = [re.sub(r'^["“]|["”]$', "", (x.text or "").strip()) for x in el.findall("Example")]
+                synsets[el.get("id")] = ((d.text or "").strip() if d is not None else "", [x for x in exs if x][:2])
+                el.clear()
+    n = 0
+    for eid, ent in entries.items():
+        k = en_key(ent["w"])
+        if not k or len(k) > 50:
+            continue
+        group = {"p": ent["p"], "s": []}
+        if ent["ipa"]:
+            group["ipa"] = ent["ipa"]
+        der = defaultdict(list)
+        for syn, ders in ent["senses"][:12]:
+            d, exs = synsets.get(syn, ("", []))
+            if not d:
+                continue
+            sense = {"g": d}
+            if exs:
+                sense["x"] = exs
+            sy = []
+            for m in members.get(syn, []):
+                w = entries[m]["w"] if m in entries else ""
+                if w and w != ent["w"] and w not in sy:
+                    sy.append(w)
+            if sy:
+                sense["syn"] = sy[:8]
+            group["s"].append(sense)
+            for t in ders:
+                te = entries.get(sense_entry.get(t))
+                if te and te["w"] != ent["w"] and te["w"] not in der[te["p"]] and len(der[te["p"]]) < 8:
+                    der[te["p"]].append(te["w"])
+        if not group["s"]:
+            continue
+        if der:
+            group["der"] = [[p, ws] for p, ws in der.items()]
+        e = st.en(k)
+        e.setdefault("wn", []).append(group)
+        e.setdefault("h", ent["w"])
+        n += 1
+        for fm in ent["forms"]:
+            fk = en_key(fm)
+            if fk and fk != k:
+                st.en_forms[fk].add(ent["w"])
+    print(f"  wordnet: {n} entries, {len(synsets)} synsets ({time.time()-t0:.0f}s)", flush=True)
 
 
 # ---------------------------------------------------------------- Ding
@@ -512,7 +802,7 @@ def load_tatoeba(d, st, forms_index):
 
 X_TARGET = 6          # sentences per word
 SUBS_FILL = 4         # subtitles only for words with fewer than this many sentences
-SUBS_SECONDS = 45 * 60
+SUBS_SECONDS = 30 * 60
 SWEAR = re.compile(r"\b(fick\w*|gefickt\w*|fotze\w*|wichs\w*|hure\w*|huren\w*|nutte\w*|schlampe\w*|arschl\w*|schwuchtel\w*|neger\w*|"
                    r"fuck\w*|shit\w*|bitch\w*|cunt\w*|whore\w*|slut\w*|faggot\w*|nigg\w*|pussy\w*|motherf\w*)\b", re.I)
 ANNOT_ONLY = re.compile(r"\{[^}]*\}|\[[^\]]*\]|<[^>]*>")
@@ -681,6 +971,12 @@ def summary_de(e, lines):
                 return en[:70]
         for w in c.get("w", []):
             return w["s"][0]["g"].split(" — ")[-1][:70]
+    for c in cards:
+        for v in c.get("v", []):
+            ens = [w for s in v["s"][:3] for w in s.get("en", [])[:2]]
+            if ens:
+                return ", ".join(dict.fromkeys(ens))[:70]
+            return v["s"][0]["g"][:70]
     return ""
 
 
@@ -699,6 +995,9 @@ def summary_en(e, lines):
                 break
         if len(out) >= 4:
             break
+    if not out:
+        for grp in (e.get("wn") or e.get("wk") or [])[:1]:
+            return grp["s"][0]["g"][:80]
     return ", ".join(out)[:80]
 
 
@@ -742,10 +1041,19 @@ def finalize(st, forms_index):
                     break
             e["d"] = out
         e.setdefault("h", k)
+        wk = e.pop("_wk", None)
+        if wk and not e.get("wn"):
+            e["wk"] = wk
         e["g"] = summary_en(e, st.ding_lines)
     # English rank = number of translations
     for k, e in st.ns["en"].items():
-        e["r"] = len(e.get("t", [])) * 3 + len(e.get("d", [])) + len(e.get("rg", []))
+        e["r"] = (len(e.get("t", [])) * 3 + len(e.get("d", [])) + len(e.get("rg", []))
+                  + sum(len(g["s"]) for g in e.get("wn", [])))
+    # English inflected forms (from WordNet) -> lemma, skipping forms that are headwords themselves
+    st.en_forms_out = {}
+    for fk, ls in st.en_forms.items():
+        if fk not in st.ns["en"]:
+            st.en_forms_out[fk] = sorted(ls)[:4]
 
 
 def dumps(o):
@@ -757,26 +1065,32 @@ def write(st, out, max_shard=900_000):
     meta = {"version": time.strftime("%Y%m%d%H%M"), "built": time.strftime("%Y-%m-%d"), "shards": {}, "files": [], "stats": {}}
     total = 0
     for ns in ("de", "en"):
-        groups = defaultdict(dict)  # pad3 -> {key: entry}
+        groups = defaultdict(dict)  # pad4 -> {key: entry}
         for k, e in st.ns[ns].items():
             groups[pad(k)][k] = e
         fgroups = defaultdict(dict)
-        if ns == "de":
-            for fk, ls in st.forms.items():
-                fgroups[pad(fk)][fk] = ls
+        for fk, ls in (st.forms if ns == "de" else st.en_forms_out).items():
+            fgroups[pad(fk)][fk] = ls
         sizes = {}
-        for p3 in set(groups) | set(fgroups):
-            sizes[p3] = len(dumps(groups.get(p3, {}))) + len(dumps(fgroups.get(p3, {})))
-        by2 = defaultdict(list)
-        for p3 in sizes:
-            by2[p3[:2]].append(p3)
+        for p4 in set(groups) | set(fgroups):
+            sizes[p4] = len(dumps(groups.get(p4, {}))) + len(dumps(fgroups.get(p4, {})))
+        # a 2-letter shard unless it is too big, then 3 letters, then 4 letters
         shards = {}
-        for p2, p3s in by2.items():
-            if sum(sizes[p] for p in p3s) > max_shard:
-                for p in p3s:
-                    shards[p] = [p]
-            else:
-                shards[p2] = p3s
+
+        def split(prefix, members):
+            if len(prefix) >= 4 or sum(sizes[p] for p in members) <= max_shard:
+                shards[prefix] = members
+                return
+            sub = defaultdict(list)
+            for p in members:
+                sub[p[:len(prefix) + 1]].append(p)
+            for q, ms in sub.items():
+                split(q, ms)
+        by2 = defaultdict(list)
+        for p4 in sizes:
+            by2[p4[:2]].append(p4)
+        for p2, ms in by2.items():
+            split(p2, ms)
         os.makedirs(os.path.join(out, ns), exist_ok=True)
         names = []
         for name, p3s in sorted(shards.items()):
@@ -822,12 +1136,20 @@ def main():
     ap.add_argument("--ding")
     ap.add_argument("--tatoeba")
     ap.add_argument("--subs", default="src/subs", help="folder with OpenSubtitles.de-en.de / .en (OPUS moses)")
+    ap.add_argument("--dewikt", default="src/dewikt-de.jsonl", help="German entries from de.wiktionary (kaikki)")
+    ap.add_argument("--wordnet", default="src/wordnet.xml.gz", help="Open English WordNet (GWA LMF XML)")
     a = ap.parse_args()
     st = Store()
     forms_index = defaultdict(set)
     if a.kaikki and os.path.exists(a.kaikki):
         print("Wiktionary…", flush=True)
         load_kaikki(a.kaikki, st, forms_index)
+    if a.dewikt and os.path.exists(a.dewikt):
+        print("German Wiktionary…", flush=True)
+        load_dewikt(a.dewikt, st, forms_index)
+    if a.wordnet and os.path.exists(a.wordnet):
+        print("WordNet…", flush=True)
+        load_wordnet(a.wordnet, st)
     if a.ding and os.path.exists(a.ding):
         print("Ding…", flush=True)
         load_ding(a.ding, st)

@@ -78,13 +78,19 @@ Open the URL in Safari → Share → Add to Home Screen → open from the home s
 
 ## App features (Dec 2026 redesign)
 
-- Tabs: **Heute** (greeting, streak, daily-goal ring, word of the day), **Lernen** (flashcards, weekly chart, goal), **Wortschatz** (saved cards with level dots, history, share/export).
-- Flashcards: saved words are cards in `localStorage['wb.deck']`; Leitner boxes with intervals `INT = [0,1,2,4,8,16,32,64,120]` days; grades Nochmal / Schwer / Gewusst. Older starred words (`wb.saved`) migrate automatically.
+- Pure dictionary since Dec 20 2026: the flashcard/learning system (Lernen, Wortschatz, streaks, daily goal) was removed at the user's request; he may want learning back later. Old `wb.deck`/`wb.act` keys may still sit in localStorage, unused. Home = offline banner, words of the day, recent lookups.
 - The der/die/das trainer was removed (Dec 2026); `window.ARTIKEL` at the end of wotd.js is no longer used and can be deleted.
 - Theme: Settings → Darstellung (Automatisch / Hell / Dunkel), stored in `wb.theme`; applied before first paint by an inline script in index.html (`html[data-theme]`).
-- Activity per day in `wb.act` (look / rev / quiz) drives streak, ring and chart. Everything stays on the device.
 - UI: bottom dock with search + tab bar (follows the iOS keyboard), view entrance animations, swipe from the left edge to go back, light/dark themes.
 - Design v2 (modelled on an Oxford-based iOS dictionary the user likes): body text in **Crimson Text** (SIL OFL), loaded from jsDelivr `@fontsource/crimson-text@5` (latin subset, 400/600, normal/italic) and cached by sw.js in `wb-fonts-v1`; controls in SF. Italic serif headwords and page titles, grey pronunciation box, section cards with coloured header bands built by `sec(kind, title, body, button)` in app.js (kinds: mean, conj, tr, ex, ph, syn, ori, web; colours are CSS variables per kind, with dark variants). Floating frosted-glass header buttons (back / add-to-flashcards / settings) and a glass dock (tab pill + search pill; while searching the tabs turn into a cancel button). Word-of-the-day cards are full-colour gradients (hue changes daily).
+
+## Meanings and coverage (Dec 20 2026)
+
+- **German Wiktionary** (`https://kaikki.org/dewiktionary/raw-wiktextract-data.jsonl.gz`, ~300 MB, filtered to `"lang_code": "de"` → `src/dewikt-de.jsonl`). `load_dewikt()` stores per card `v: [{p, s:[{g (German definition), t, x:[examples], syn, ant, en:[English per sense]}], gen, ipa, der, rw (Redewendungen), ety, f}]`, adds new headwords and inflected forms to the search index, and EN→DE links (`rg`). Form pages (pos_title "… Form") only feed the forms index. Proper names (`pos == "name"`) are skipped. Verb forms from de.wiktionary are too sparse for tables, so the app shows tables from them only for nouns/adjectives.
+- **Open English WordNet 2025** (`https://en-word.net/static/english-wordnet-2025.xml.gz`, GitHub release fallback) → `load_wordnet()` stores `wn: [{p, ipa, s:[{g, x, syn}], der:[[pos,[words]]]}]` on English keys, plus irregular forms in the en shard's `f`. English entries without WordNet keep up to 4 English-Wiktionary sense groups (`wk`).
+- App layout per the user's reference screenshot: "Verb: invoke" heading, numbered senses with inline italic examples after "•", "= synonyms", "≠ opposites", "EN …", then Derived / Wortbildungen. German entries show "Bedeutung" (German) and "In English"; English entries show "Meaning" (WordNet).
+- Words not in the data: German compounds are split client-side (`splitCompound`, Fugen -s/-es/-n/-en/-e/-er/-ens, head = last part), English inflections are reduced by `enLemmas`, and otherwise "Meintest du …" suggestions (edit distance ≤ 2 within the shard) plus online links.
+- Shards are now 2, 3 or 4 letters (`pad(key, 4)` in build_data.py, `padN()` in app.js; the app tries 4 → 3 → 2).
 
 ## Example sentences (Dec 2026)
 
@@ -92,4 +98,4 @@ Every word should show practical sentences. `build_data.py` → `more_examples()
 
 ## Licences
 
-Wiktionary CC BY-SA 4.0 (kaikki.org/wiktextract) · Ding GPL-2.0+ (TU Chemnitz) · Tatoeba CC BY 2.0 FR. The credits are shown in the app's settings sheet.
+Wiktionary CC BY-SA 4.0 (kaikki.org/wiktextract, English and German editions) · Open English WordNet CC BY 4.0 · Ding GPL-2.0+ (TU Chemnitz) · Tatoeba CC BY 2.0 FR. The credits are shown in the app's settings sheet.
