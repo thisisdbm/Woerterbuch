@@ -29,7 +29,7 @@ function fold(s) {
   return s;
 }
 function enKey(s) { return fold(s).replace(/^(to|a|an|the)\s+/i, ''); }
-function pad(k) { return Array.from((k + '___').slice(0, 3)).map(c => (c >= 'a' && c <= 'z') ? c : '_').join(''); }
+function padN(k, n) { return Array.from((k + '____').slice(0, n)).map(c => (c >= 'a' && c <= 'z') ? c : '_').join(''); }
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /* ------------------------------------------------------------ data layer */
@@ -52,9 +52,7 @@ async function loadMeta() {
 }
 
 function shardOf(ns, key) {
-  const p = pad(key);
-  if (shardSets[ns].has(p)) return p;
-  if (shardSets[ns].has(p.slice(0, 2))) return p.slice(0, 2);
+  for (const n of [4, 3, 2]) { const p = padN(key, n); if (shardSets[ns].has(p)) return p; }
   return null;
 }
 
@@ -140,8 +138,6 @@ function speak(text, lang = 'de-DE') {
   speechSynthesis.speak(u);
 }
 const SPK = '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 010 7M18 6a8.5 8.5 0 010 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
-const STAR = '<svg viewBox="0 0 24 24" width="21" height="21"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.9 6.8 19.6l1-5.8L3.5 9.7l5.9-.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
-const STAR_ON = STAR.replace('fill="none"', 'fill="currentColor"');
 
 /* ------------------------------------------------------------ helpers */
 function toast(msg, ms = 2200) {
@@ -186,85 +182,7 @@ const history_ = () => LS.get('history', []);
 function addHistory(item) {
   const h = history_().filter(x => !(x.ns === item.ns && x.key === item.key));
   h.unshift(item); LS.set('history', h.slice(0, 60));
-  logAct('look');
 }
-const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-
-/* ---- activity: streak + daily goal (stored per day number) */
-const today = () => dayNumber();
-const acts = () => LS.get('act', {});
-function logAct(kind, n = 1) {
-  const a = acts(), d = today();
-  a[d] = a[d] || {}; a[d][kind] = (a[d][kind] || 0) + n;
-  for (const k of Object.keys(a)) if (+k < d - 120) delete a[k];
-  LS.set('act', a);
-}
-function streak() { const a = acts(); let d = today(); if (!a[d]) d--; let s = 0; while (a[d]) { s++; d--; } return s; }
-const learnedOn = d => { const x = acts()[d] || {}; return (x.rev || 0) + (x.quiz || 0); };
-const goal = () => LS.get('goal', 10);
-
-/* ---- deck: saved words are flashcards (Leitner boxes with growing intervals) */
-const INT = [0, 1, 2, 4, 8, 16, 32, 64, 120];
-function newCard(x) {
-  return { ns: x.ns, key: x.key, h: x.h, gen: x.gen || '', m: x.m || x.g || '', ex: x.ex || null, k: x.k || '', de: x.de || '',
-    src: x.src || 'dict', box: 0, due: today(), reps: 0, lapses: 0, added: today() };
-}
-function deck() {
-  let d = LS.get('deck', null);
-  if (!d) { d = LS.get('saved', []).map(newCard); LS.set('deck', d); }   // starred words from earlier versions become cards
-  return d;
-}
-const saveDeck = d => LS.set('deck', d);
-const cid = c => c.ns + ':' + c.key;
-const inDeck = (ns, key) => deck().some(c => c.ns === ns && c.key === key);
-function toggleCard(item) {
-  let d = deck();
-  if (d.some(c => c.ns === item.ns && c.key === item.key)) { saveDeck(d.filter(c => !(c.ns === item.ns && c.key === item.key))); return false; }
-  d.unshift(newCard(item)); saveDeck(d); return true;
-}
-const dueCards = () => deck().filter(c => c.due <= today());
-function grade(c, g) {
-  c.reps++;
-  if (g === 0) { c.box = 0; c.lapses++; c.due = today(); }
-  else if (g === 1) { c.box = Math.max(1, c.box); c.due = today() + Math.max(1, Math.round(INT[c.box] / 2)); }
-  else { c.box = Math.min(INT.length - 1, c.box + 1); c.due = today() + INT[c.box]; }
-}
-function nextLabel(c, g) {
-  if (g === 0) return 'gleich';
-  const box = g === 1 ? Math.max(1, c.box) : Math.min(INT.length - 1, c.box + 1);
-  const days = g === 1 ? Math.max(1, Math.round(INT[box] / 2)) : INT[box];
-  return days === 1 ? '1 Tag' : days < 60 ? days + ' Tage' : Math.round(days / 30) + ' Mon.';
-}
-const dots = c => `<span class="lv">${[1, 2, 3, 4, 5].map(i => `<i class="${c.box >= i ? 'on' : ''}"></i>`).join('')}</span>`;
-function stripArt(h, gen) { const a = ART[gen]; return a && h.startsWith(a + ' ') ? h.slice(a.length + 1) : h; }
-const CARDS_ICO = '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="4" y="6.5" width="13" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 4.5h9.5A2.5 2.5 0 0120 7v9.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
-const CHECK_ICO = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const FLAME = '<svg class="flame" viewBox="0 0 24 24"><path d="M12 2.5c.6 3.2-1.4 4.9-3 6.7C7.4 11 6 12.9 6 15.4 6 19 8.8 21.5 12 21.5s6-2.5 6-6.1c0-2.6-1.3-4.4-2.6-5.7-.3 1.4-1 2.4-2.1 2.9.4-3.6-.3-7.1-1.3-10.1z" fill="currentColor"/></svg>';
-function learnBtn(item) {
-  const on = inDeck(item.ns, item.key);
-  return `<button class="pill ${on ? 'on' : ''}" data-learn='${esc(JSON.stringify(item))}'>${on ? CHECK_ICO + 'Im Wortschatz' : CARDS_ICO + 'Lernen'}</button>`;
-}
-
-const ADD_ICO = '<svg viewBox="0 0 24 24" width="24" height="24"><rect x="7" y="7.5" width="13" height="12" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M9.5 4.5h9A2.5 2.5 0 0121 7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><circle cx="6.5" cy="17.5" r="4.2" fill="var(--card)" stroke="currentColor" stroke-width="1.9"/><path d="M6.5 15.6v3.8M4.6 17.5h3.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>';
-const DONE_ICO = '<svg viewBox="0 0 24 24" width="24" height="24"><rect x="5" y="7.5" width="14" height="12" rx="2.6" fill="currentColor" opacity=".18"/><rect x="5" y="7.5" width="14" height="12" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8.5 4.5h9A2.5 2.5 0 0120 7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/><path d="M8.6 13.6l2.4 2.4 4.6-4.8" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-// header button on entry pages: add / remove the word from the flashcards
-function setTopLearn(item) { const b = $('#learnTop'); b._item = item; b.hidden = false; paintLearnState(); }
-function paintLearnState() {
-  const b = $('#learnTop');
-  if (b._item && !b.hidden) {
-    const on = inDeck(b._item.ns, b._item.key);
-    b.classList.toggle('on', on); b.innerHTML = on ? DONE_ICO : ADD_ICO; b.setAttribute('aria-label', on ? 'Im Wortschatz' : 'Lernen');
-  }
-  view.querySelectorAll('[data-learn]').forEach(x => {
-    const it = JSON.parse(x.dataset.learn), on = inDeck(it.ns, it.key);
-    x.classList.toggle('on', on); x.innerHTML = on ? CHECK_ICO + 'Im Wortschatz' : CARDS_ICO + 'Lernen';
-  });
-}
-$('#learnTop').onclick = () => {
-  const it = $('#learnTop')._item; if (!it) return;
-  const on = toggleCard(it); paintLearnState();
-  toast(on ? 'Zum Lernen hinzugefügt' : 'Aus dem Wortschatz entfernt');
-};
 
 /* ---- view helper: render with a gentle entrance */
 function paint(html, mode = '') {
@@ -273,33 +191,22 @@ function paint(html, mode = '') {
   view.classList.remove('enter'); void view.offsetWidth; view.classList.add('enter');
 }
 
-/* ---- routing: #lernen, #wortschatz, #review, #de/<key>, #en/<key> */
-const TABS = ['lernen', 'wortschatz'];
-const TITLES = { '': 'Wörterbuch', lernen: 'Lernen', wortschatz: 'Wortschatz', review: 'Karteikarten' };
-function setTab(t) { document.querySelectorAll('#tabbar a').forEach(a => a.classList.toggle('on', a.dataset.tab === t)); }
+/* ---- routing: home, #de/<key>, #en/<key> */
 function route() {
   const h = decodeURIComponent(location.hash.slice(1));
   const m = h.match(/^(de|en)\/(.+)$/);
-  const focus = h === 'review';
   document.body.classList.toggle('entry', !!m);
-  document.body.classList.toggle('focus', focus);
-  $('#back').hidden = !(m || focus);
-  $('#learnTop').hidden = true;
-  $('#apptitle').textContent = m ? '' : (TITLES[h] ?? 'Wörterbuch');
-  if (m) { setTab(null); showEntry(m[1], m[2]); return; }
-  if (h === 'review') { setTab(null); showReview(); return; }
-  if (h !== 'review' && RV && RV.done) RV = null;
+  $('#back').hidden = !m;
+  $('#apptitle').textContent = m ? '' : 'Wörterbuch';
+  if (m) { showEntry(m[1], m[2]); return; }
   const q = qInput.value.trim();
-  if (!h && q) { setTab(null); doSearch(q); return; }
-  const tab = TABS.includes(h) ? h : 'home';
-  setTab(tab);
-  if (tab === 'lernen') showLernen(); else if (tab === 'wortschatz') showWortschatz(); else showHome();
+  if (q) { $('#apptitle').textContent = 'Suchen'; doSearch(q); return; }
+  showHome();
 }
 window.addEventListener('hashchange', route);
 
 $('#back').onclick = () => {
-  const h = location.hash.slice(1);
-  if (history.length > 1) history.back(); else location.hash = h === 'review' ? 'lernen' : '';
+  if (history.length > 1) history.back(); else location.hash = '';
 };
 function clearSearch() { qInput.value = ''; $('#clear').hidden = true; document.body.classList.remove('searching'); }
 $('#cancel').onclick = () => {
@@ -308,13 +215,6 @@ $('#cancel').onclick = () => {
 };
 $('#clear').onmousedown = ev => ev.preventDefault();
 $('#clear').onclick = () => { qInput.value = ''; $('#clear').hidden = true; if (location.hash) location.hash = ''; showRecent(); qInput.focus(); };
-document.querySelectorAll('#tabbar a').forEach(a => a.addEventListener('click', ev => {
-  ev.preventDefault();
-  clearSearch(); qInput.blur();
-  const target = a.dataset.tab === 'home' ? '' : a.dataset.tab;
-  if (location.hash.slice(1) === target) { route(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
-  else location.hash = target;
-}));
 document.querySelectorAll('.dirs button').forEach(b => {
   b.classList.toggle('on', b.dataset.dir === dir);
   b.onmousedown = ev => ev.preventDefault();          // keep the keyboard open
@@ -331,7 +231,7 @@ qInput.addEventListener('input', () => {
   tmr = setTimeout(() => {
     const q = qInput.value.trim();
     if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-    document.body.classList.remove('entry', 'focus'); $('#back').hidden = true; $('#learnTop').hidden = true; $('#apptitle').textContent = 'Suchen'; setTab(null);
+    document.body.classList.remove('entry'); $('#back').hidden = true; $('#apptitle').textContent = q ? 'Suchen' : 'Wörterbuch';
     if (q) doSearch(q); else showRecent();
   }, 120);
 });
@@ -363,65 +263,35 @@ view.addEventListener('click', e => {
   if (tok) { e.preventDefault(); go('de', fold(tok.dataset.w)); return; }
   const sp = t.closest('[data-speak]');
   if (sp) { e.preventDefault(); e.stopPropagation(); speak(sp.dataset.speak, sp.dataset.lang || 'de-DE'); return; }
-  const lb = t.closest('[data-learn]');
-  if (lb) {
-    const item = JSON.parse(lb.dataset.learn); const on = toggleCard(item);
-    paintLearnState();
-    toast(on ? 'Zum Lernen hinzugefügt' : 'Aus dem Wortschatz entfernt'); return;
-  }
   const wn = t.closest('[data-wnav]');
   if (wn) { wdOff[wn.dataset.wnav] += +wn.dataset.d; const w = $('#wotd'); if (w) w.innerHTML = wotdHtml(); return; }
+  const oe = t.closest('[data-open-en]');
+  if (oe) { e.preventDefault(); go('en', oe.dataset.openEn); return; }
   const op = t.closest('[data-open]');
   if (op) { e.preventDefault(); openWord(op.dataset.k); return; }
-  const rv = t.closest('[data-rv]');
-  if (rv) { reviewAction(rv.dataset.rv); return; }
-  const st = t.closest('[data-set]');
-  if (st) { const [k, v] = st.dataset.set.split(':'); LS.set(k, isNaN(+v) ? v : +v); route(); return; }
-  const ws = t.closest('[data-ws]');
-  if (ws) { wsAction(ws.dataset.ws); return; }
+  if (t.closest('[data-clearhist]')) { LS.set('history', []); toast('Verlauf gelöscht'); showHome(); }
 });
 function go(ns, key) { location.hash = `${ns}/${encodeURIComponent(key)}`; }
 
-/* ------------------------------------------------------------ home (Heute) */
-function greeting() {
-  const h = new Date().getHours(), n = String(LS.get('name', '')).trim();
-  const g = h < 5 ? 'Gute Nacht' : h < 11 ? 'Guten Morgen' : h < 14 ? 'Mahlzeit' : h < 18 ? 'Guten Tag' : h < 23 ? 'Guten Abend' : 'Gute Nacht';
-  return g + (n ? ', ' + n : '');
-}
-function ringHtml(val, max) {
-  const r = 36, C = +(2 * Math.PI * r).toFixed(2), p = Math.min(1, val / max);
-  return `<div class="ring ${p >= 1 ? 'done' : ''}"><svg viewBox="0 0 84 84"><circle class="track" cx="42" cy="42" r="${r}"/><circle class="val" cx="42" cy="42" r="${r}" stroke-dasharray="${C}" stroke-dashoffset="${C}" data-to="${(C * (1 - p)).toFixed(2)}"/></svg><div class="num"><b>${val}</b><span>von ${max}</span></div></div>`;
-}
-function animateRings() { requestAnimationFrame(() => setTimeout(() => view.querySelectorAll('circle[data-to]').forEach(c => c.setAttribute('stroke-dashoffset', c.dataset.to)), 60)); }
+/* ------------------------------------------------------------ home */
 function showHome() {
   window.scrollTo(0, 0);
   const inst = isInstalled(), net = window.NET_META, upd = inst && net && net.version !== META.version;
-  const st = streak(), done = learnedOn(today()), g = goal(), due = dueCards().length;
-  const date = new Date().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
-  const flame = FLAME.replace('class="flame"', `class="flame ${st ? '' : 'off'}"`);
-  let html = `<div class="card hello">
-    <div class="greet">${esc(greeting())}</div><div class="date">${esc(date)}</div>
-    <div class="hello-row">${ringHtml(done, g)}
-      <div class="hello-stats">
-        <div class="stat-line">${flame}${st ? `<b>${st}</b>&nbsp;${st === 1 ? 'Tag' : 'Tage'} in Folge` : 'Starte heute deine Serie'}</div>
-        <div class="stat-line" style="color:var(--accent)">${CARDS_ICO}<span style="color:var(--ink)"><b>${due}</b>&nbsp;${due === 1 ? 'Karte' : 'Karten'} fällig</span></div>
-        <div class="tiny">${done >= g ? 'Tagesziel erreicht – stark!' : `Noch ${g - done} bis zum Tagesziel`}</div>
-      </div></div>
-    <div class="cta">${due ? `<a class="btn" href="#review">Wiederholen</a><a class="btn secondary" href="#lernen">Lernen</a>` : `<a class="btn secondary" href="#lernen">Lernen</a>`}</div>
-  </div>`;
+  let html = '';
   if (!inst) {
     html += `<div class="card"><div class="banner"><div class="txt"><b>Offline bereit machen</b><span class="tiny">Einmal laden (${mb(META.bytes)}, am besten im WLAN) – danach geht alles ohne Internet.</span></div><button class="btn" id="dl">Laden</button></div>
       <div id="dlp" hidden><div class="progress"><div></div></div><div class="tiny" id="dlt"></div></div></div>`;
   } else if (upd) {
-    html += `<div class="card"><div class="banner"><div class="txt"><b>Update verfügbar</b><span class="tiny">Neue Wörterbuchdaten vom ${esc(net.built)}</span></div><button class="btn secondary" id="dl">Laden</button></div>
+    html += `<div class="card"><div class="banner"><div class="txt"><b>Update verfügbar</b><span class="tiny">Neue Wörterbuchdaten vom ${esc(net.built)}${net.bytes ? ` · ${mb(net.bytes)}` : ''}</span></div><button class="btn secondary" id="dl">Laden</button></div>
       <div id="dlp" hidden><div class="progress"><div></div></div><div class="tiny" id="dlt"></div></div></div>`;
   }
   if (window.WOTD) html += `<div id="wotd">${wotdHtml()}</div>`;
   const h = history_();
-  if (h.length) html += `<div class="h2t">Zuletzt nachgeschlagen</div><div class="hscroll">${h.slice(0, 14).map(x =>
-    `<a class="chip" href="${link(x.ns, x.key)}">${x.gen && ART[x.gen] ? `<span class="art ${x.gen}">${ART[x.gen]}</span>` : ''}${esc(x.h)}</a>`).join('')}</div>`;
+  html += h.length
+    ? `<div class="h2t">Zuletzt nachgeschlagen</div><div class="card results">${h.slice(0, 15).map(resItem).join('')}</div>
+       <div style="text-align:center"><button class="btn ghost" data-clearhist>Verlauf löschen</button></div>`
+    : `<div class="empty">Unten Deutsch oder English eingeben.</div>`;
   paint(html, 'home');
-  animateRings();
   const b = $('#dl');
   if (b) b.onclick = async () => {
     b.disabled = true; $('#dlp').hidden = false;
@@ -442,7 +312,7 @@ function resItem(x) {
 let searchSeq = 0;
 function genderOfEntry(e) {
   for (const c of e.c || []) {
-    for (const w of c.w || []) if (w.gen) return w.gen.length === 1 ? w.gen : '';
+    for (const w of [...(c.w || []), ...(c.v || [])]) if (w.gen) return w.gen.length === 1 ? w.gen : '';
   }
   return '';
 }
@@ -477,6 +347,10 @@ async function searchEn(q) {
   if (!k) return out;
   const s = await shard('en', k);
   if (s.e[k]) out.push({ ns: 'en', key: k, h: s.e[k].h || k, g: s.e[k].g });
+  else {
+    for (const l of s.f?.[k] || []) { const lk = enKey(l), ls = await shard('en', lk); if (ls.e[lk]) out.push({ ns: 'en', key: lk, h: q, via: ls.e[lk].h || l, g: ls.e[lk].g }); }
+    if (!out.length) { const hit = await enLemmaHit(k); if (hit) out.push({ ns: 'en', key: hit.key, h: q, via: hit.e.h || hit.key, g: hit.e.g }); }
+  }
   if (k.length >= 2) {
     const pref = [];
     for (const key in s.e) if (key !== k && key.startsWith(k)) pref.push(key);
@@ -500,6 +374,18 @@ async function doSearch(q) {
     if (dir !== 'de') tasks.push(searchEn(q).then(r => (en = r)));
     await Promise.all(tasks);
     if (dir !== 'en' && !de.length) for (const v of umlautVariants(q.toLowerCase())) de = await searchDe(v);
+    let sug = [];
+    if (dir !== 'en' && !de.length) {
+      const parts = await splitCompound(fold(q));
+      if (parts) {
+        const g = genderOfEntry(parts[parts.length - 1].e);
+        de = [{ ns: 'de', key: fold(q), h: compoundSpelling(fold(q), parts) || q, gen: g, g: 'zusammengesetzt: ' + parts.map(p => headsOf(p.e)[0] || p.key).join(' + ') }];
+      }
+    }
+    if (!de.length && !en.length) {
+      if (dir !== 'en') sug = sug.concat(await suggest('de', fold(q), 5));
+      if (dir !== 'de') sug = sug.concat(await suggest('en', enKey(q), 4));
+    }
     if (my !== searchSeq) return;
     // put exact English match first if the German side has no exact match
     const exactDe = de.length && (de[0].key === fold(q) || de[0].via);
@@ -508,7 +394,9 @@ async function doSearch(q) {
     const deHtml = de.length ? `<div class="h2t">Deutsch → English</div><div class="card results">${de.map(resItem).join('')}</div>` : '';
     const enHtml = en.length ? `<div class="h2t">English → Deutsch</div><div class="card results">${en.map(resItem).join('')}</div>` : '';
     html = (!exactDe && exactEn) ? enHtml + deHtml : deHtml + enHtml;
-    if (!html) html = `<div class="empty">Nichts gefunden für „${esc(q)}“.<br><span class="tiny">${isInstalled() ? '' : 'Offline? Download the dictionary on the home screen first.'}</span></div>`;
+    if (!html && sug.length) html = `<div class="empty" style="padding-bottom:8px">Nichts gefunden für „${esc(q)}“.</div><div class="h2t">Meintest du …</div><div class="card results">${sug.map(resItem).join('')}</div>`;
+    if (!html) html = `<div class="empty">Nichts gefunden für „${esc(q)}“.<br><span class="tiny">${isInstalled() ? '' : 'Offline? Download the dictionary on the home screen first.'}</span></div>
+      <div class="card"><div class="sec-title" style="margin-top:0">Online suchen</div>${onlineDe(q)}</div>`;
     view.innerHTML = html; view.dataset.mode = 'search';
   } catch (err) {
     if (my !== searchSeq) return;
@@ -551,7 +439,7 @@ function wotdHtml() {
       <div class="mean">${esc(e.en)}</div>
       <div class="q">„${tokens(e.x)}“ ${exSpeak(e.x)}</div><div class="qe">${esc(e.xe)}</div>
       ${e.n ? `<div class="note">${esc(e.n)}</div>` : ''}
-      <div class="acts">${learnBtn({ ns: 'de', key: fold(e.k), k: e.k, h: e.h, gen: e.g || '', m: e.en, ex: [e.x, e.xe], src: 'wotd' })}<button class="gbtn" data-open="de" data-k="${esc(e.k)}">Im Wörterbuch →</button></div>
+      <div class="acts"><button class="gbtn" data-open="de" data-k="${esc(e.k)}">Im Wörterbuch →</button></div>
     </div>`;
   }
   if (W.en?.length) {
@@ -566,7 +454,7 @@ function wotdHtml() {
       <div class="mean">${esc(e.d)}</div>
       <div class="q">“${esc(e.x)}” ${exSpeak(e.x, 'en-GB')}</div>
       ${e.n ? `<div class="note">${esc(e.n)}</div>` : ''}
-      <div class="acts">${learnBtn({ ns: 'en', key: enKey(e.w), h: e.w, m: e.d, de: e.de, ex: [e.x, ''], src: 'wotd' })}${e.de.split(/,\s*|;\s*/).map(w => `<button class="chip" data-open="de" data-k="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+      <div class="acts"><button class="gbtn" data-open-en="${esc(enKey(e.w))}">In the dictionary →</button>${e.de.split(/,\s*|;\s*/).map(w => `<button class="chip" data-open="de" data-k="${esc(w)}">${esc(w)}</button>`).join('')}</div>
     </div>`;
   }
   return out;
@@ -821,15 +709,140 @@ async function showEntry(ns, key) {
 
 const POSDE = { verb: 'Verb', noun: 'Substantiv', adj: 'Adjektiv', adv: 'Adverb', name: 'Eigenname', pron: 'Pronomen', prep: 'Präposition', conj: 'Konjunktion',
   intj: 'Interjektion', num: 'Zahlwort', det: 'Artikelwort', article: 'Artikel', particle: 'Partikel', phrase: 'Wendung', prep_phrase: 'Präpositionalgruppe',
-  suffix: 'Suffix', prefix: 'Präfix', abbrev: 'Abkürzung', proverb: 'Sprichwort', contraction: 'Kontraktion', character: 'Zeichen', symbol: 'Symbol' };
+  suffix: 'Suffix', prefix: 'Präfix', abbrev: 'Abkürzung', proverb: 'Sprichwort', contraction: 'Kontraktion', character: 'Zeichen', symbol: 'Symbol',
+  adjective: 'Adjektiv', adverb: 'Adverb', postp: 'Postposition', affix: 'Affix', interfix: 'Fugenelement', idiom: 'Redewendung' };
+const POSEN = { verb: 'Verb', noun: 'Noun', adj: 'Adjective', adjective: 'Adjective', adv: 'Adverb', adverb: 'Adverb', name: 'Proper noun', pron: 'Pronoun',
+  prep: 'Preposition', conj: 'Conjunction', intj: 'Interjection', num: 'Numeral', det: 'Determiner', article: 'Article', particle: 'Particle',
+  phrase: 'Phrase', prep_phrase: 'Prepositional phrase', suffix: 'Suffix', prefix: 'Prefix', abbrev: 'Abbreviation', proverb: 'Proverb', contraction: 'Contraction' };
 const posName = p => POSDE[p] || p;
+const posEn = p => POSEN[p] || (p ? p[0].toUpperCase() + p.slice(1) : '');
 const SPK_BIG = '<svg viewBox="0 0 24 24"><path d="M3.5 9.5h3.5L11.5 5.5v13l-4.5-4H3.5z" fill="currentColor"/><path d="M15 9a4.2 4.2 0 010 6M17.6 6.6a7.8 7.8 0 010 10.8M20.2 4.4a11 11 0 010 15.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>';
 const sec = (k, title, body, btn = '') => `<section class="sec k-${k}"><div class="sec-h"><h3>${title}</h3>${btn}</div><div class="sec-b">${body}</div></section>`;
 const listMore = (items, n, cls = '') => `<ul class="pairs ${cls}" data-list>${items.map((x, i) => `<li ${i >= n ? 'hidden' : ''}>${x}</li>`).join('')}</ul>${items.length > n ? `<button class="more" data-more>Alle ${items.length} zeigen</button>` : ''}`;
-const sayBtn = (t, lang) => `<button class="icon-btn" data-speak="${esc(t)}"${lang ? ` data-lang="${lang}"` : ''} aria-label="Anhören">${SPK}</button>`;
-function learnSecBtn(item) {
-  const on = inDeck(item.ns, item.key);
-  return `<button class="sec-btn ${on ? 'on' : ''}" data-learn='${esc(JSON.stringify(item))}'>${on ? CHECK_ICO + 'Im Wortschatz' : CARDS_ICO + 'Lernen'}</button>`;
+const deLink = w => `<a href="${link('de', fold(String(w).replace(DE_OBJ, '')))}">${esc(w)}</a>`;
+const enLink = w => `<a href="${link('en', enKey(w))}">${esc(w)}</a>`;
+
+/* numbered senses in the classic dictionary style:
+   1. gloss • example • example
+      = synonyms   ≠ opposites   EN english equivalents */
+function senseList(senses, o = {}) {
+  const lk = o.ns === 'en' ? enLink : deLink;
+  const eq = (sym, list, fn, cls = '') => list && list.length
+    ? `<div class="eq ${cls}"><span class="sym">${sym}</span><span>${list.map(fn).join(', ')}</span></div>` : '';
+  return `<ol class="senses">${senses.map(sn => {
+    const tags = sn.t && sn.t.length ? `<span class="tags">${esc(sn.t.join(' · '))}</span> ` : '';
+    let g = String(sn.g);
+    for (const t of sn.t || []) if (g.toLowerCase().startsWith(String(t).toLowerCase() + ':')) g = g.slice(String(t).length + 1).trim();
+    const exs = (sn.x || []).map(x => {
+      const txt = Array.isArray(x) ? x[0] : x, tr = Array.isArray(x) ? x[1] : '';
+      return ` <span class="bul">•</span> <span class="sx">${o.deEx ? tokens(txt, o.hi) : esc(txt)}</span>${tr ? ` <span class="sxe">${esc(tr)}</span>` : ''}`;
+    }).join('');
+    return `<li>${tags}<span class="gl">${esc(g)}</span>${exs}${eq('=', sn.syn, lk)}${eq('≠', sn.ant, lk)}${eq('EN', sn.en, enLink, 'en')}</li>`;
+  }).join('')}</ol>`;
+}
+const posHead = (label, word) => `<div class="posh">${esc(label)}: <span class="pw">${esc(word)}</span></div>`;
+function derivedBlock(title, rows) {
+  rows = rows.filter(r => r[1] && r[1].length);
+  if (!rows.length) return '';
+  return `<div class="derv"><div class="dh">${title}</div>${rows.map(([lab, ws, fn]) =>
+    `<div class="drow">${lab ? `<b>${esc(lab)}:</b> ` : ''}${ws.map(fn).join(', ')}</div>`).join('')}</div>`;
+}
+function onlineDe(h0) {
+  return `<div class="links">
+    <a href="https://www.dwds.de/wb/${encodeURIComponent(h0)}" target="_blank" rel="noopener">DWDS</a>
+    <a href="https://www.duden.de/suchen/dudenonline/${encodeURIComponent(h0)}" target="_blank" rel="noopener">Duden</a>
+    <a href="https://de.wiktionary.org/wiki/${encodeURIComponent(h0)}" target="_blank" rel="noopener">Wiktionary</a>
+    <a href="https://www.linguee.de/deutsch-englisch/search?query=${encodeURIComponent(h0)}" target="_blank" rel="noopener">Linguee</a></div>`;
+}
+function onlineEn(h0) {
+  return `<div class="links">
+    <a href="https://dictionary.cambridge.org/dictionary/english/${encodeURIComponent(h0)}" target="_blank" rel="noopener">Cambridge</a>
+    <a href="https://www.merriam-webster.com/dictionary/${encodeURIComponent(h0)}" target="_blank" rel="noopener">Merriam-Webster</a>
+    <a href="https://en.wiktionary.org/wiki/${encodeURIComponent(h0)}" target="_blank" rel="noopener">Wiktionary</a>
+    <a href="https://www.linguee.de/englisch-deutsch/search?query=${encodeURIComponent(h0)}" target="_blank" rel="noopener">Linguee</a></div>`;
+}
+
+/* ---- words that are not in the dictionary: compounds, English inflections, typos */
+const FUGEN = ['', 's', 'es', 'n', 'en', 'e', 'er', 'ens'];
+async function hasDe(key) {
+  if (!key || key.length < 3) return null;
+  try {
+    const s = await shard('de', key);
+    if (s.e[key]) return { key, e: s.e[key] };
+    const l = s.f?.[key];
+    if (l && l.length) { const lk = fold(l[0]); const ls = await shard('de', lk); if (ls.e[lk]) return { key: lk, e: ls.e[lk] }; }
+  } catch {}
+  return null;
+}
+// Haustürschlüssel -> Haustür + Schlüssel (the last part is the head; Fugen-s/-n/-en… are allowed)
+async function splitCompound(k, depth = 0) {
+  if (k.length < (depth ? 6 : 7)) return null;
+  for (let i = 3; i <= k.length - 3; i++) {
+    const head = await hasDe(k.slice(i));
+    if (!head) continue;
+    const mod = k.slice(0, i);
+    for (const fg of FUGEN) {
+      if (fg && !mod.endsWith(fg)) continue;
+      const m = fg ? mod.slice(0, -fg.length) : mod;
+      if (m.length < 3) continue;
+      const me = await hasDe(m);
+      if (me) return [me, head];
+      if (depth < 1) { const sub = await splitCompound(m, depth + 1); if (sub) return [...sub, head]; }
+    }
+  }
+  return null;
+}
+function enLemmas(k) {
+  const c = new Set(), add = x => { if (x && x.length > 1 && x !== k) c.add(x); };
+  const cut = n => k.slice(0, -n);
+  if (k.endsWith('ies')) add(cut(3) + 'y');
+  if (k.endsWith('ves')) { add(cut(3) + 'f'); add(cut(3) + 'fe'); }
+  if (k.endsWith('es')) add(cut(2));
+  if (k.endsWith('s') && !k.endsWith('ss')) add(cut(1));
+  if (k.endsWith('ied')) add(cut(3) + 'y');
+  if (k.endsWith('ed')) { add(cut(1)); add(cut(2)); if (/(.)\1ed$/.test(k)) add(cut(3)); }
+  if (k.endsWith('ing')) { add(cut(3)); add(cut(3) + 'e'); if (/(.)\1ing$/.test(k)) add(cut(4)); }
+  if (k.endsWith('ier')) add(cut(3) + 'y');
+  if (k.endsWith('iest')) add(cut(4) + 'y');
+  if (k.endsWith('er')) { add(cut(2)); add(cut(1)); }
+  if (k.endsWith('est')) { add(cut(3)); add(cut(2)); }
+  if (k.endsWith('ly')) { add(cut(2)); if (k.endsWith('ily')) add(cut(3) + 'y'); }
+  return [...c];
+}
+async function enLemmaHit(k) {
+  for (const c of enLemmas(k)) {
+    try { const s = await shard('en', c); if (s.e[c]) return { key: c, e: s.e[c] }; } catch {}
+  }
+  return null;
+}
+function lev(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i]; let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (cur[j] < best) best = cur[j];
+    }
+    if (best > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+async function suggest(ns, k, n = 6) {
+  const max = k.length > 6 ? 2 : 1, seen = new Set(), out = [];
+  for (const p of [k, k.slice(0, 2)]) {
+    let s; try { s = await shard(ns, p); } catch { continue; }
+    for (const key in s.e) {
+      if (seen.has(key)) continue; seen.add(key);
+      const d = lev(k, key, max);
+      if (d <= max) out.push({ key, d, e: s.e[key] });
+    }
+  }
+  out.sort((a, b) => a.d - b.d || (b.e.r || 0) - (a.e.r || 0));
+  return out.slice(0, n).map(x => ns === 'de'
+    ? { ns, key: x.key, h: headsOf(x.e)[0] || x.key, g: x.e.g, gen: genderOfEntry(x.e) }
+    : { ns, key: x.key, h: x.e.h || x.key, g: x.e.g });
 }
 
 async function showDe(key) {
@@ -838,18 +851,16 @@ async function showDe(key) {
   if (!e) {
     const lem = s.f?.[key];
     if (lem && lem.length) { location.replace(link('de', fold(lem[0]))); return; }
-    view.innerHTML = `<div class="empty">Kein Eintrag für „${esc(key)}“.</div>`; return;
+    return showMissingDe(key);
   }
   const lemmaOf = s.f?.[key] || [];
   const cards = e.c || [];
-  // load all Ding lines
   const lineMap = new Map();
   const ids = [...new Set(cards.flatMap(c => c.d || []))];
   (await dingLines(ids)).forEach((l, i) => lineMap.set(ids[i], l));
 
   let html = '';
-  // sort cards: those with Wiktionary data first, then by Ding line count
-  const sorted = [...cards].sort((a, b) => (b.w ? 1 : 0) - (a.w ? 1 : 0) || (b.d?.length || 0) - (a.d?.length || 0));
+  const sorted = [...cards].sort((a, b) => ((b.w || b.v) ? 1 : 0) - ((a.w || a.v) ? 1 : 0) || (b.d?.length || 0) - (a.d?.length || 0));
   const phrases = [], sents = [], formsD = [];
   for (const c of sorted) {
     for (const id of c.d || []) {
@@ -866,83 +877,80 @@ async function showDe(key) {
     'haben', 'hat', 'habe', 'hast', 'habt', 'hatte', 'sein', 'ist', 'bin', 'bist', 'sind', 'seid', 'war', 'waren', 'werden', 'wird', 'werde', 'wirst', 'wurde']);
   const hi = new Set([key]);
   const addHi = t => String(t).split(/[\s,]+/).forEach(x => { const k = fold(x); if (k && !STOP_HL.has(k)) hi.add(k); });
-  for (const c of sorted) { addHi(c.h); for (const w of c.w || []) for (const f of w.f || []) addHi(f[0]); }
-  let firstHead = null, exSlot = false;
+  for (const c of sorted) { addHi(c.h); for (const w of [...(c.w || []), ...(c.v || [])]) for (const f of w.f || []) addHi(f[0]); }
+  let first = true, exSlot = false;
   for (const c of sorted) {
-    const ws = c.w || [];
+    const ws = c.w || [], vs = c.v || [];
     let gen = '';
-    for (const w of ws) if (w.gen) { gen = w.gen; break; }
+    for (const w of [...ws, ...vs]) if (w.gen) { gen = w.gen; break; }
     const mainLines = (c.d || []).map(id => lineMap.get(id)).filter(Boolean);
     if (!gen) for (const L of mainLines) {
       for (const v of splitVariants(L[0][0])) if (cleanDing(v).replace(DE_OBJ, '') === c.h || cleanDing(v) === c.h) { gen = dingGender(v); if (gen) break; }
       if (gen) break;
     }
     const g1 = gen.length === 1 || gen === 'pl' ? gen : '';
-    const ipa = ws.find(w => w.ipa)?.ipa;
+    const ipa = [...vs, ...ws].find(w => w.ipa)?.ipa;
     const item = { ns: 'de', key, h: c.h, g: e.g, gen: g1 };
-    let cex = null;
-    for (const w of ws) for (const sn of w.s) for (const x of sn.x || []) if (!cex && x[1]) cex = [x[0], x[1]];
-    const strip = t => String(t).replace(/\[[^\]]*\]|\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim();
-    if (!cex && sents.length) cex = [strip(sents[0][0]), strip(sents[0][1])];
-    if (!cex && e.x?.length) cex = e.x[0];
+    if (first) addHistory(item);
     const enMain = [];
     for (const L of mainLines.slice(0, 2)) for (const v of splitVariants(L[0][1])) { const cv = cleanDing(v); if (cv && !enMain.includes(cv) && enMain.length < 6) enMain.push(cv); }
+    if (!enMain.length) for (const v of vs) for (const sn of v.s.slice(0, 3)) for (const w of sn.en || []) if (enMain.length < 5 && !enMain.includes(w)) enMain.push(w);
     if (!enMain.length) for (const w of ws) for (const sn of w.s.slice(0, 2)) { const g = sn.g.split(' — ').pop(); if (enMain.length < 4) enMain.push(g.length > 50 ? g.slice(0, 50) + '…' : g); }
-    const learnItem = { ...item, m: enMain.slice(0, 3).join(', ') || e.g, ex: cex };
-    if (!firstHead) { firstHead = learnItem; addHistory(item); }
+    const poss = [...new Set([...vs, ...ws].map(w => w.p))].slice(0, 2);
 
-    // headword, pronunciation, short gloss
     html += `<div class="hw"><h1>${g1 ? `<span class="art ${g1}">${ART[g1]}</span>` : ''}${esc(c.h)}</h1>
-      ${!html && lemmaOf.length ? `<div class="also">auch Form von ${lemmaOf.map(l => `<a href="${link('de', fold(l))}">${esc(l)}</a>`).join(', ')}</div>` : ''}</div>
+      ${first && lemmaOf.length ? `<div class="also">auch Form von ${lemmaOf.map(l => `<a href="${link('de', fold(l))}">${esc(l)}</a>`).join(', ')}</div>` : ''}</div>
     <div class="pron"><button class="spk" data-speak="${esc((g1 ? ART[g1] + ' ' : '') + c.h)}" aria-label="Aussprechen">${SPK_BIG}<span class="ipa">${ipa ? esc(ipa) : 'Anhören'}</span></button>
-      ${[...new Set(ws.map(w => w.p))].slice(0, 2).map(p => `<span class="posl">${esc(posName(p))}</span>`).join('')}</div>
+      ${poss.map(p => `<span class="posl">${esc(posName(p))}</span>`).join('')}</div>
     ${enMain.length ? `<div class="gloss">${enMain.map(esc).join('<span class="sep">·</span>')}</div>` : ''}`;
+    first = false;
 
-    // meanings (Wiktionary)
+    // meanings in German (de.wiktionary)
+    if (vs.length) {
+      html += sec('mean', 'Bedeutung', vs.map(v => `<div class="sub">${posHead(posName(v.p), (g1 && v.p === 'noun' ? ART[g1] + ' ' : '') + c.h)}
+        ${senseList(v.s, { deEx: true, hi })}
+        ${derivedBlock('Wortbildungen', [['', v.der, deLink]])}
+        ${derivedBlock('Redewendungen', [['', v.rw, x => `<span class="rw">${esc(x)}</span>`]])}</div>`).join(''));
+    }
+    // meanings in English (en.wiktionary)
     if (ws.length) {
-      html += sec('mean', 'Bedeutungen', ws.map(w => `<div class="sub"><div class="posh">${esc(posName(w.p))}</div>
+      html += sec('eng', vs.length ? 'In English' : 'Bedeutungen', ws.map(w => `<div class="sub">${posHead(posEn(w.p), c.h)}
         ${w.head && w.head !== c.h ? `<div class="headline">${esc(w.head)}</div>` : ''}
-        <ol class="senses">${w.s.map(sn => `<li>${sn.t ? `<span class="tags">${esc(sn.t.join(' · '))}</span>` : ''}${esc(sn.g)}
-          ${(sn.x || []).map(x => `<div class="ex"><div class="de">${tokens(x[0], hi)} ${sayBtn(x[0])}</div>${x[1] ? `<div class="en">${esc(x[1])}</div>` : ''}</div>`).join('')}
-          ${sn.syn ? `<div class="syn-line"><span class="sc">ähnlich</span> ${sn.syn.map(y => `<a href="${link('de', fold(y))}">${esc(y)}</a>`).join(', ')}</div>` : ''}</li>`).join('')}</ol></div>`).join(''),
-        learnSecBtn(learnItem));
+        ${senseList(w.s, { deEx: true, hi })}</div>`).join(''));
     }
     if (!exSlot) { html += '\u0001'; exSlot = true; }   // example sentences go right after the first meanings
-    // conjugation / declension
-    for (const w of ws) {
+    // conjugation / declension (English Wiktionary tables, else German Wiktionary forms)
+    const fromDe = !ws.some(x => x.f?.length);
+    for (const w of fromDe ? vs : ws) {
       w._word = c.h;
       if (!w.f || !w.f.length) continue;
+      if (fromDe && w.p === 'verb') continue;   // German Wiktionary lists only a few verb forms: not enough for a table
       let t = '';
       if (w.p === 'verb') t = verbTables(w, c.h);
       else if (w.p === 'noun' || w.p === 'name') t = nounTable(w, w.gen || g1);
       else if (['adj', 'adv', 'num', 'det', 'pron', 'article'].includes(w.p)) t = w.p === 'adj' ? adjTables(w) : nounTable(w, '');
       if (t) html += sec('conj', w.p === 'verb' ? 'Konjugation' : w.p === 'adj' ? 'Steigerung & Deklination' : 'Deklination', t);
     }
-    // translations (Ding)
     if (mainLines.length) {
-      html += sec('tr', 'Deutsch → English', listMore(mainLines.map(L => `<div class="de">${dingText(L[0][0])}</div><div class="en">${dingText(L[0][1])}</div>`), 6),
-        ws.length ? '' : learnSecBtn(learnItem));
+      html += sec('tr', 'Deutsch → English', listMore(mainLines.map(L => `<div class="de">${dingText(L[0][0])}</div><div class="en">${dingText(L[0][1])}</div>`), 6));
     }
-    // synonyms & related
     const rel = [['Synonyme', 'syn'], ['Gegenteil', 'ant'], ['Verwandt', 'rel'], ['Ableitungen & Komposita', 'der']]
       .map(([t, k]) => [t, [...new Set(ws.flatMap(w => w[k] || []))]]).filter(x => x[1].length);
     if (rel.length) html += sec('syn', 'Wortfeld', rel.map(([t, l]) => `<div class="lbl">${t}</div><div class="words">${l.map(y => `<a href="${link('de', fold(y))}">${esc(y)}</a>`).join('')}</div>`).join(''));
-    // origin
     const ety = ws.map(w => w.ety).filter(Boolean);
+    if (!ety.length) vs.forEach(v => v.ety && ety.push(v.ety));
     if (ety.length) html += sec('ori', 'Herkunft', ety.map(t => `<p class="ety">${esc(t)}</p>`).join('<br>'));
   }
   if (!sorted.length && lemmaOf.length) html += `<div class="hw"><div class="also">Form von ${lemmaOf.map(l => `<a href="${link('de', fold(l))}">${esc(l)}</a>`).join(', ')}</div></div>`;
-  if (firstHead) setTopLearn(firstHead);
-  if (formsD.length && !sorted.some(c => (c.w || []).some(w => w.f?.length))) {
+  if (formsD.length && !sorted.some(c => [...(c.w || []), ...(c.v || [])].some(w => w.f?.length))) {
     html += sec('web', 'Formen & Zusammensetzungen', listMore(formsD.slice(0, 30).map(([d, en]) => `<div class="de">${dingText(d)}</div><div class="en">${dingText(en)}</div>`), 8));
   }
   // example sentences: Tatoeba first, then this word's own Ding sentences, then sentences found elsewhere (Wiktionary, Ding, subtitles)
   const xs = e.x || [], seenX = new Set(), realSents = [];
   const pushX = (d, en, src) => { d = String(d).replace(/\[[^\]]*\]|\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim(); const k = fold(d); if (d && !seenX.has(k)) { seenX.add(k); realSents.push([d, en || '', src || '']); } };
   xs.filter(x => !x[2]).forEach(x => pushX(x[0], x[1], 't'));
-  sents.forEach(x => /[.!?…“"»]\s*$/.test(x[0].replace(/\[[^\]]*\]|\{[^}]*\}/g, '').trim()) ? pushX(x[0], x[1], 'd') : phrases.push(x));   // phrases without a full stop go to Wendungen
+  sents.forEach(x => /[.!?…“"»]\s*$/.test(x[0].replace(/\[[^\]]*\]|\{[^}]*\}/g, '').trim()) ? pushX(x[0], x[1], 'd') : phrases.push(x));
   xs.filter(x => x[2]).forEach(x => pushX(x[0], x[1], x[2]));
-  // sentences that actually contain the word come first
   const hasHi = d => (d.match(/[A-Za-zÄÖÜäöüßẞ]+(?:-[A-Za-zÄÖÜäöüß]+)*/g) || []).some(w => hi.has(fold(w))) ? 1 : 0;
   realSents.sort((a, b) => hasHi(b[0]) - hasHi(a[0]));
   const h0 = sorted[0]?.h || key;
@@ -959,63 +967,108 @@ async function showDe(key) {
   if (phrases.length) {
     html += sec('ph', 'Wendungen', listMore(phrases.map(([d, en]) => `<div class="de">${dingText(d)}</div><div class="en">${dingText(en)}</div>`), 10));
   }
-  html += sec('web', 'Online nachschlagen', `<div class="links">
-    <a href="https://www.dwds.de/wb/${encodeURIComponent(h0)}" target="_blank" rel="noopener">DWDS</a>
-    <a href="https://www.duden.de/suchen/dudenonline/${encodeURIComponent(h0)}" target="_blank" rel="noopener">Duden</a>
-    <a href="https://en.wiktionary.org/wiki/${encodeURIComponent(h0)}#German" target="_blank" rel="noopener">Wiktionary</a>
-    <a href="https://www.linguee.de/deutsch-englisch/search?query=${encodeURIComponent(h0)}" target="_blank" rel="noopener">Linguee</a></div>`);
+  html += sec('web', 'Online nachschlagen', onlineDe(h0));
   paint(html, 'entry');
   wireEntry();
+}
+
+// rebuild the spelling (umlauts, ß, capital letter) from the parts: haustorschlussel -> Haustorschlüssel
+function compoundSpelling(key, parts) {
+  let pos = 0, out = '';
+  for (let i = 0; i < parts.length; i++) {
+    const h = headsOf(parts[i].e)[0] || parts[i].key, hk = fold(h);
+    const at = key.indexOf(hk, pos);
+    if (at < 0 || at - pos > 3) return '';
+    out += key.slice(pos, at) + (i ? h.toLowerCase() : h);
+    pos = at + hk.length;
+  }
+  return pos === key.length ? out : '';
+}
+// not in the dictionary: try to read it as a compound, otherwise suggest similar words
+async function showMissingDe(key) {
+  const parts = await splitCompound(key);
+  const word = qInput.value.trim() && fold(qInput.value.trim()) === key ? qInput.value.trim() : key;
+  if (parts) {
+    const head = parts[parts.length - 1], gen = genderOfEntry(head.e);
+    const shown = compoundSpelling(key, parts) || (gen ? word[0].toUpperCase() + word.slice(1) : word);
+    addHistory({ ns: 'de', key, h: shown, gen, g: parts.map(p => headsOf(p.e)[0] || p.key).join(' + ') });
+    paint(`<div class="hw"><h1>${gen && ART[gen] ? `<span class="art ${gen}">${ART[gen]}</span>` : ''}${esc(shown)}</h1>
+        <div class="also">Zusammengesetztes Wort – nicht als eigener Eintrag gespeichert</div></div>
+      <div class="pron"><button class="spk" data-speak="${esc((gen && ART[gen] ? ART[gen] + ' ' : '') + shown)}">${SPK_BIG}<span class="ipa">Anhören</span></button></div>
+      <div class="gloss">${parts.map(p => esc(headsOf(p.e)[0] || p.key)).join('<span class="sep">+</span>')}</div>
+      ${sec('mean', 'Wortbestandteile', `<ol class="senses">${parts.map(p => {
+        const g = genderOfEntry(p.e);
+        return `<li><a href="${link('de', p.key)}">${g && ART[g] ? `<span class="art ${g}">${ART[g]}</span>` : ''}${esc(headsOf(p.e)[0] || p.key)}</a>${p.e.g ? ` <span class="bul">•</span> <span class="sx">${esc(p.e.g)}</span>` : ''}</li>`;
+      }).join('')}</ol><div class="gen-note">Im Deutschen bestimmt der letzte Teil Bedeutung und Artikel: ein ${esc(headsOf(head.e)[0] || head.key)} – genauer bestimmt durch den ersten Teil.</div>`)}
+      ${sec('web', 'Online nachschlagen', onlineDe(shown))}`, 'entry');
+    wireEntry();
+    return;
+  }
+  const sug = await suggest('de', key);
+  paint(`<div class="hw"><h1>${esc(word)}</h1><div class="also">Nicht im Offline-Wörterbuch</div></div>
+    ${sug.length ? `<div class="h2t">Meintest du …</div><div class="card results">${sug.map(resItem).join('')}</div>` : ''}
+    ${sec('web', 'Online nachschlagen', onlineDe(word))}`, 'entry');
 }
 
 async function showEn(key) {
   const s = await shard('en', key);
   const e = s.e[key];
   if (!e) {
-    const c = deck().find(x => x.ns === 'en' && x.key === key);   // word-of-the-day words not in the dictionary
-    if (c) {
-      setTopLearn(c);
-      paint(`<div class="hw"><h1>${esc(c.h)}</h1></div>
-        <div class="pron"><button class="spk" data-speak="${esc(sayEn(c.h))}" data-lang="en-GB">${SPK_BIG}<span class="ipa">Listen</span></button></div>
-        ${sec('mean', 'Meaning', `<ol class="senses"><li>${esc(c.m)}${c.ex && c.ex[0] ? `<div class="ex"><div class="de">${esc(c.ex[0])}</div></div>` : ''}</li></ol>`, learnSecBtn(c))}
-        ${c.de ? sec('tr', 'English → Deutsch', `<div class="words">${c.de.split(/,\s*/).map(x => `<a href="#" data-open="${esc(x)}" data-k="${esc(x)}">${esc(x)}</a>`).join('')}</div>`) : ''}`, 'entry');
-      return;
-    }
-    paint(`<div class="empty">Kein Eintrag für „${esc(key)}“.</div>`, 'entry'); return;
+    const lem = s.f?.[key];
+    if (lem && lem.length) { location.replace(link('en', enKey(lem[0]))); return; }
+    const hit = await enLemmaHit(key);
+    if (hit) { location.replace(link('en', hit.key)); return; }
+    const sug = await suggest('en', key);
+    paint(`<div class="hw"><h1>${esc(key)}</h1><div class="also">Not in the offline dictionary</div></div>
+      ${sug.length ? `<div class="h2t">Did you mean …</div><div class="card results">${sug.map(resItem).join('')}</div>` : ''}
+      ${sec('web', 'Online nachschlagen', onlineEn(key))}`, 'entry');
+    return;
   }
-  const item = { ns: 'en', key, h: e.h || key, g: e.g };
-  addHistory(item);
-  const learnItem = { ...item, m: e.g };
-  setTopLearn(learnItem);
-  let html = `<div class="hw"><h1>${esc(e.h || key)}</h1></div>
-    <div class="pron"><button class="spk" data-speak="${esc(e.h || key)}" data-lang="en-GB" aria-label="Pronounce">${SPK_BIG}<span class="ipa">Listen</span></button><span class="posl">English</span></div>
-    ${e.g ? `<div class="gloss">${e.g.split(', ').map(x => `<a href="${link('de', fold(x))}">${esc(x)}</a>`).join('<span class="sep">·</span>')}</div>` : ''}`;
+  const h0 = e.h || key;
+  addHistory({ ns: 'en', key, h: h0, g: e.g });
+  const wn = e.wn || [], wk = e.wk || [];
+  const ipa = wn.find(g => g.ipa)?.ipa;
+  const poss = [...new Set([...wn, ...wk].map(g => posEn(g.p)))].slice(0, 3);
+  // German equivalents for the summary line: Wiktionary translations first, then Ding, then German definitions
+  const deWords = [];
+  for (const [w] of e.t || []) if (deWords.length < 6 && !deWords.includes(w)) deWords.push(w);
+  for (const [w] of e.rg || []) if (deWords.length < 6 && !deWords.includes(w)) deWords.push(w);
+  let html = `<div class="hw"><h1>${esc(h0)}</h1></div>
+    <div class="pron"><button class="spk" data-speak="${esc(h0)}" data-lang="en-GB" aria-label="Pronounce">${SPK_BIG}<span class="ipa">${ipa ? '/' + esc(ipa) + '/' : 'Listen'}</span></button>
+      ${poss.length ? poss.map(p => `<span class="posl">${esc(p)}</span>`).join('') : '<span class="posl">English</span>'}</div>
+    ${deWords.length ? `<div class="gloss">${deWords.map(deLink).join('<span class="sep">·</span>')}</div>` : (e.g && !wn.length && !wk.length ? `<div class="gloss">${esc(e.g)}</div>` : '')}`;
+  if (wn.length) {
+    html += sec('eng', 'Meaning', wn.map(g => `<div class="sub">${posHead(posEn(g.p), h0)}
+      ${senseList(g.s, { ns: 'en' })}
+      ${derivedBlock('Derived', (g.der || []).map(([p, ws]) => [posEn(p), ws, enLink]))}</div>`).join(''));
+  } else if (wk.length) {
+    html += sec('eng', 'Meaning', wk.map(g => `<div class="sub">${posHead(posEn(g.p), h0)}${senseList(g.s, { ns: 'en' })}</div>`).join(''));
+  }
   if (e.t?.length) {
-    // group by POS + sense
     const groups = new Map();
     for (const [w, pos, sense, gen] of e.t) {
       const k = (pos || '') + '|' + (sense || '');
       if (!groups.has(k)) groups.set(k, { pos, sense, words: [] });
       groups.get(k).words.push([w, gen]);
     }
-    html += sec('tr', 'English → Deutsch', [...groups.values()].map((g, i) =>
-      `<div class="sub">${g.pos ? `<div class="posh">${esc(g.pos)}</div>` : ''}${g.sense ? `<div class="headline">${esc(g.sense)}</div>` : ''}
-       <div class="words">${g.words.map(([w, gen]) => `<a href="${link('de', fold(w.replace(DE_OBJ, '')))}">${gen && ART[gen] ? `<span class="art ${gen}">${ART[gen]}</span>` : ''}${esc(w)}</a>`).join('')}</div></div>`).join(''),
-      learnSecBtn(learnItem));
+    html += sec('tr', 'English → Deutsch', [...groups.values()].map(g =>
+      `<div class="sub">${g.pos ? `<div class="posh">${esc(posEn(g.pos))}</div>` : ''}${g.sense ? `<div class="headline">${esc(g.sense)}</div>` : ''}
+       <div class="words">${g.words.map(([w, gen]) => `<a href="${link('de', fold(w.replace(DE_OBJ, '')))}">${gen && ART[gen] ? `<span class="art ${gen}">${ART[gen]}</span>` : ''}${esc(w)}</a>`).join('')}</div></div>`).join(''));
   }
   if (e.d?.length) {
     const refs = e.d.map(x => (typeof x === 'number' ? [x, 0] : x));
     const lines = await dingLines(refs.map(r => r[0]));
-    html += sec('mean', 'Wörterbuch', listMore(refs.map(([lid, i], n) => {
+    html += sec(e.t?.length ? 'mean' : 'tr', e.t?.length ? 'Wörterbuch' : 'English → Deutsch', listMore(refs.map(([lid, i], n) => {
       const L = lines[n]; const p = L[i] || L[0];
       const head = cleanDing(splitVariants(L[0][0])[0]).replace(DE_OBJ, '');
       return `<a href="${link('de', fold(head))}" class="de" style="color:inherit;display:block">${dingText(p[0])}</a><div class="en">${dingText(p[1])}</div>`;
-    }), 10), e.t?.length ? '' : learnSecBtn(learnItem));
+    }), 10));
   }
   if (e.rg?.length) {
-    html += sec('syn', 'In deutschen Definitionen', `<div class="words">${e.rg.map(([w, pos, gen]) =>
+    html += sec('syn', 'Weitere deutsche Wörter', `<div class="words">${e.rg.map(([w, pos, gen]) =>
       `<a href="${link('de', fold(w))}">${gen && gen.length === 1 && ART[gen] ? `<span class="art ${gen}">${ART[gen]}</span>` : ''}${esc(w)}</a>`).join('')}</div>`);
   }
+  html += sec('web', 'Online nachschlagen', onlineEn(h0));
   paint(html, 'entry');
   wireEntry();
 }
@@ -1038,12 +1091,7 @@ $('#settingsBtn').onclick = async () => {
   try { const e = await navigator.storage.estimate(); est = mb(e.usage || 0); } catch {}
   const inst = LS.get('installedMeta', null);
   sh.innerHTML = `<div class="panel"><div class="grab"></div>
-    <div class="sec-title" style="margin-top:0">Persönlich</div>
-    <div class="card">
-      <div class="row"><span>Vorname</span><input id="nm" type="text" placeholder="optional" value="${esc(LS.get('name', ''))}" autocomplete="given-name"></div>
-      <div class="tiny" style="padding-top:8px">Nur für die Begrüßung. Bleibt auf diesem iPhone.</div>
-    </div>
-    <div class="sec-title">Darstellung</div>
+    <div class="sec-title" style="margin-top:0">Darstellung</div>
     <div class="card">
       <div class="seg" id="themeSeg" style="margin-top:0">${[['auto', 'Automatisch'], ['light', 'Hell'], ['dark', 'Dunkel']].map(([k, l]) => `<button data-theme="${k}" class="${LS.get('theme', 'auto') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="tiny" style="padding-top:8px">„Automatisch“ folgt der iPhone-Einstellung.</div>
@@ -1060,13 +1108,12 @@ $('#settingsBtn').onclick = async () => {
     <div class="card"><div class="row"><span>Tempo</span><input id="rate" type="range" min="0.6" max="1.2" step="0.05" value="${LS.get('rate', 0.92)}"></div>
     <div class="tiny">Best voice: iPhone Settings → Accessibility → Spoken Content → Voices → German → download a „Premium“ voice (e.g. Anna).</div></div>
     <div class="sec-title">Quellen</div>
-    <div class="card small muted">Wiktionary (CC BY-SA) via kaikki.org · Ding/BEOLINGUS, TU Chemnitz (GPL) · Tatoeba (CC BY 2.0 FR) · Filmuntertitel: OpenSubtitles 2018 via OPUS. Data is rebuilt monthly. Your words and progress are stored only on this device.</div>
+    <div class="card small muted">Wiktionary (CC BY-SA) via kaikki.org · Ding/BEOLINGUS, TU Chemnitz (GPL) · Wiktionary Deutsch (CC BY-SA) via kaikki.org · Open English WordNet (CC BY 4.0) · Tatoeba (CC BY 2.0 FR) · Filmuntertitel: OpenSubtitles 2018 via OPUS. Die Daten werden monatlich neu gebaut. Dein Verlauf bleibt auf diesem Gerät.</div>
     <button class="btn wide" style="margin-top:8px" id="closeSheet">Fertig</button></div>`;
   sh.hidden = false;
   const close = () => { sh.hidden = true; if (view.dataset.mode === 'home') showHome(); };
   sh.onclick = ev => { if (ev.target === sh) close(); };
   $('#closeSheet').onclick = close;
-  $('#nm').oninput = ev => LS.set('name', ev.target.value.slice(0, 30));
   $('#rate').oninput = ev => LS.set('rate', +ev.target.value);
   $('#themeSeg').onclick = ev => {
     const b = ev.target.closest('button[data-theme]'); if (!b) return;
@@ -1075,158 +1122,6 @@ $('#settingsBtn').onclick = async () => {
   };
   $('#redl').onclick = () => { sh.hidden = true; LS.set('installedMeta', null); location.hash = ''; clearSearch(); loadMeta().then(showHome); };
 };
-
-/* ------------------------------------------------------------ Lernen tab */
-const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
-function weekHtml() {
-  const d0 = today(), a = acts(), days = [];
-  for (let i = 6; i >= 0; i--) { const d = d0 - i, x = a[d] || {}; days.push({ d, v: (x.rev || 0) + (x.quiz || 0), look: x.look || 0 }); }
-  const max = Math.max(goal(), ...days.map(x => x.v), 1);
-  const sum = days.reduce((s, x) => s + x.v, 0), looks = days.reduce((s, x) => s + x.look, 0);
-  return `<div class="week">${days.map((x, i) => `<div class="col ${i === 6 ? 'today' : ''}"><div class="bar" style="height:${Math.max(4, Math.round(x.v / max * 100))}%;animation-delay:${i * 40}ms" title="${x.v}"></div><span>${WD[new Date(x.d * 864e5).getUTCDay()]}</span></div>`).join('')}</div>
-    <div class="tiny" style="margin-top:10px">${sum} Lernschritte und ${looks} Nachschläge in den letzten 7 Tagen</div>`;
-}
-function showLernen() {
-  window.scrollTo(0, 0);
-  const d = deck(), t = today();
-  const due = d.filter(c => c.due <= t).length, learning = d.filter(c => c.box > 0 && c.box < 5).length, solid = d.filter(c => c.box >= 5).length;
-  const cdir = LS.get('cdir', 'de'), g = goal();
-  const sub = due ? `${due} ${due === 1 ? 'Karte ist' : 'Karten sind'} heute dran.` : d.length ? 'Alles wiederholt – morgen geht’s weiter.' : 'Tippe bei Wörtern auf „Lernen“, um Karten zu sammeln.';
-  paint(`
-    <div class="tiles">
-      <div class="tile due"><b>${due}</b><span>fällig</span></div>
-      <div class="tile"><b>${learning + d.filter(c => c.box === 0).length}</b><span>im Lernen</span></div>
-      <div class="tile ok"><b>${solid}</b><span>gefestigt</span></div>
-    </div>
-    <div class="card">
-      <div class="mode-card"><div class="ico cards">${CARDS_ICO.replace(/18/g, '26')}</div>
-        <div class="txt"><b>Karteikarten</b><div class="tiny">${sub}</div></div></div>
-      <div class="seg">${[['de', 'DE → EN'], ['en', 'EN → DE'], ['mix', 'Gemischt']].map(([k, l]) => `<button data-set="cdir:${k}" class="${cdir === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <div class="cta">${due ? `<button class="btn" data-rv="start">Wiederholen</button>` : ''}${d.length ? `<button class="btn ${due ? 'secondary' : ''}" data-rv="practice">${due ? 'Freies Üben' : 'Trotzdem üben'}</button>` : ''}</div>
-    </div>
-    <div class="card"><div class="sec-title">Diese Woche</div>${weekHtml()}</div>
-    <div class="card"><div class="sec-title">Tagesziel</div>
-      <div class="goalpick">${[5, 10, 20, 30, 50].map(n => `<button data-set="goal:${n}" class="${g === n ? 'on' : ''}">${n}</button>`).join('')}</div>
-      <div class="tiny" style="margin-top:8px">Wiederholte Karten pro Tag. Jeder Nachschlag hält deine Serie am Leben.</div></div>`, 'lernen');
-}
-
-/* ------------------------------------------------------------ flashcard review */
-let RV = null;
-function startReview(mode) {
-  const d = deck(), t = today();
-  const list = mode === 'practice' ? shuffle(d.slice()).slice(0, 15)
-    : d.filter(c => c.due <= t).sort((a, b) => a.due - b.due || a.box - b.box).slice(0, 50);
-  const cdir = LS.get('cdir', 'de');
-  RV = { q: list.map(cid), i: 0, flipped: false, n: [0, 0, 0], requeued: new Set(), done: false, mode,
-    rev: Object.fromEntries(list.map(c => [cid(c), c.ns === 'de' && (cdir === 'en' || (cdir === 'mix' && Math.random() < .5))])) };
-}
-function showReview() {
-  if (!RV || RV.done) startReview('due');
-  renderReview();
-}
-function cardFaces(c, reverse) {
-  const art = c.gen && ART[c.gen] ? ART[c.gen] : '';
-  const head = stripArt(c.h, c.gen);
-  const speakTxt = c.ns === 'de' ? sayDe((art ? art + ' ' : '') + head) : sayEn(c.h);
-  const lang = c.ns === 'de' ? 'de-DE' : 'en-GB';
-  let front, back;
-  if (c.ns === 'en') {
-    front = `<div class="src">English</div><div class="q">${esc(c.h)}</div><div class="hint">Bedeutung? Tippen zum Umdrehen</div>`;
-  } else if (reverse) {
-    front = `<div class="src">Auf Deutsch?</div><div class="q mean">${esc(c.m || '—')}</div><div class="hint">${art ? 'Mit Artikel! ' : ''}Tippen zum Umdrehen</div>`;
-  } else {
-    front = `<div class="src">Deutsch</div><div class="q">${esc(head)}</div><div class="hint">${art ? 'Artikel und Bedeutung? ' : 'Bedeutung? '}Tippen zum Umdrehen</div>`;
-  }
-  const ex = c.ex && c.ex[0] ? `<div class="ex" style="margin-top:14px"><div class="de">${esc(c.ex[0])}</div>${c.ex[1] ? `<div class="en">${esc(c.ex[1])}</div>` : ''}</div>` : '';
-  back = `<div style="display:flex;align-items:flex-start;gap:6px"><div class="a" style="flex:1">${art ? `<span class="art ${c.gen}">${art}</span> ` : ''}${esc(head)}</div>
-      <button class="icon-btn" data-speak="${esc(speakTxt)}" data-lang="${lang}">${SPK}</button></div>
-    <div class="m">${esc(c.m || '')}</div>${c.de ? `<div class="muted small" style="margin-top:6px">Deutsch: ${esc(c.de)}</div>` : ''}${ex}`;
-  return { front, back };
-}
-function renderReview() {
-  const r = RV, d = deck();
-  if (!r.q.length) {
-    paint(`<div class="card done-card"><div class="big">Alles erledigt</div><p class="muted">Heute ist keine Karte fällig.</p>
-      <div class="cta">${d.length ? `<button class="btn" data-rv="practice">Trotzdem üben</button>` : ''}<a class="btn secondary" href="#lernen">Zurück</a></div></div>`, 'review');
-    return;
-  }
-  if (r.i >= r.q.length) { r.done = true; return reviewDone(); }
-  const id = r.q[r.i], c = d.find(x => cid(x) === id);
-  if (!c) { r.i++; return renderReview(); }
-  const f = cardFaces(c, r.rev[id]);
-  r.flipped = false;
-  paint(`<div class="rv-top"><div class="progress"><div style="width:${(r.i / r.q.length * 100).toFixed(1)}%"></div></div><span class="count">${r.i + 1}/${r.q.length}</span></div>
-    <div class="flip" data-rv="flip"><div class="inner"><div class="face front">${f.front}</div><div class="face back">${f.back}</div></div></div>
-    <div class="rv-actions one" id="rva"><button class="btn wide" data-rv="flip">Aufdecken</button></div>`, 'review');
-}
-function reviewAction(a) {
-  const r = RV;
-  if (a === 'start') { startReview('due'); location.hash = 'review'; if (location.hash === '#review') renderReview(); return; }
-  if (a === 'practice') { startReview('practice'); if (location.hash !== '#review') location.hash = 'review'; else renderReview(); return; }
-  if (!r) return;
-  if (a === 'flip') {
-    r.flipped = !r.flipped;
-    $('.flip').classList.toggle('on', r.flipped);
-    const c = deck().find(x => cid(x) === r.q[r.i]);
-    if (r.flipped && c) $('#rva').outerHTML = `<div class="rv-actions" id="rva">
-      <button class="grade again" data-rv="g0">Nochmal<small>${nextLabel(c, 0)}</small></button>
-      <button class="grade hard" data-rv="g1">Schwer<small>${nextLabel(c, 1)}</small></button>
-      <button class="grade good" data-rv="g2">Gewusst<small>${nextLabel(c, 2)}</small></button></div>`;
-    return;
-  }
-  if (/^g[012]$/.test(a)) {
-    const g = +a[1], id = r.q[r.i], d = deck(), c = d.find(x => cid(x) === id);
-    if (c) { grade(c, g); saveDeck(d); logAct('rev'); }
-    r.n[g]++;
-    if (g === 0 && !r.requeued.has(id)) { r.q.push(id); r.requeued.add(id); }
-    r.i++; renderReview();
-  }
-}
-function reviewDone() {
-  const [a, h, g] = RV.n, st = streak(), done = learnedOn(today()), goalN = goal();
-  paint(`<div class="card done-card"><div class="big">${g >= a + h ? 'Stark gemacht!' : 'Geschafft!'}</div>
-    <div class="nums"><div><b style="color:var(--good)">${g}</b><span>gewusst</span></div><div><b style="color:var(--warm)">${h}</b><span>schwer</span></div><div><b style="color:var(--bad)">${a}</b><span>nochmal</span></div></div>
-    <div class="muted small">${FLAME.replace('class="flame"', 'class="flame" style="width:16px;height:16px;vertical-align:-3px"')} ${st} ${st === 1 ? 'Tag' : 'Tage'} in Folge · Tagesziel ${Math.min(done, goalN)}/${goalN}</div>
-    <div class="cta"><a class="btn" href="#lernen">Fertig</a></div></div>`, 'review');
-}
-
-/* ------------------------------------------------------------ Wortschatz tab */
-function wsCard(c) {
-  const art = c.gen && ART[c.gen] ? `<span class="art ${c.gen}">${ART[c.gen]}</span>` : '';
-  const pre = c.ns === 'en' ? '<span class="tag-en">EN</span>' : '';
-  const inner = `<div class="w">${pre}${art}${esc(stripArt(c.h, c.gen))}${dots(c)}</div>${c.m ? `<div class="g">${esc(c.m)}</div>` : ''}`;
-  const cls = `res ${c.gen ? 'g-' + c.gen : ''}`;
-  return c.k ? `<a class="${cls}" href="#" data-open="${esc(c.k)}">${inner}</a>` : `<a class="${cls}" href="${link(c.ns, c.key)}">${inner}</a>`;
-}
-function showWortschatz() {
-  window.scrollTo(0, 0);
-  const seg = LS.get('wsSeg', 'deck'), filt = LS.get('wsFilter', 'all');
-  const d = deck(), h = history_();
-  let html = `<div class="seg" style="margin:4px 0 14px">${[['deck', `Lernkarten (${d.length})`], ['hist', `Verlauf (${h.length})`]].map(([k, l]) => `<button data-set="wsSeg:${k}" class="${seg === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
-  if (seg === 'deck') {
-    const list = d.filter(c => filt === 'all' || c.ns === filt);
-    html += `<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
-      <div class="goalpick">${[['all', 'Alle'], ['de', 'Deutsch'], ['en', 'English']].map(([k, l]) => `<button data-set="wsFilter:${k}" class="${filt === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      ${d.length ? `<button class="pill" style="margin-left:auto" data-ws="share"><svg viewBox="0 0 24 24"><path d="M12 15V3.5M7.5 8L12 3.5 16.5 8M6 11.5v8h12v-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Teilen</button>` : ''}</div>`;
-    html += list.length ? `<div class="card results">${list.map(wsCard).join('')}</div>
-      <div class="tiny" style="text-align:center">Punkte zeigen, wie gut ein Wort sitzt. Ab fünf gilt es als gefestigt.</div>`
-      : `<div class="empty">Noch keine Lernkarten.<br><span class="tiny">Tippe bei einem Wort oder beim Wort des Tages auf „Lernen“.</span></div>`;
-  } else {
-    html += h.length ? `<div class="card results">${h.map(resItem).join('')}</div><div style="text-align:center"><button class="btn ghost" data-ws="clearhist">Verlauf löschen</button></div>`
-      : `<div class="empty">Noch nichts nachgeschlagen.</div>`;
-  }
-  paint(html, 'wortschatz');
-}
-async function wsAction(a) {
-  if (a === 'clearhist') { LS.set('history', []); toast('Verlauf gelöscht'); showWortschatz(); return; }
-  if (a === 'share') {
-    const text = deck().map(c => `${c.ns === 'de' && c.gen && ART[c.gen] ? ART[c.gen] + ' ' : ''}${stripArt(c.h, c.gen)}\t${c.m || ''}`).join('\n');
-    try {
-      if (navigator.share) await navigator.share({ title: 'Mein Wortschatz', text });
-      else { await navigator.clipboard.writeText(text); toast('Liste kopiert'); }
-    } catch (err) { if (err && err.name !== 'AbortError') { try { await navigator.clipboard.writeText(text); toast('Liste kopiert'); } catch {} } }
-  }
-}
 
 /* ------------------------------------------------------------ swipe from the left edge to go back */
 (function edgeSwipe() {
